@@ -10,6 +10,7 @@ The basic types of requests are:
 
 - **GET**: without payload, fetch some specified record/view etc.
 - **POST**: sends a payload (dictionary as json, or more involved types like a tar for measurement data, with another dictionary for human-readable requests)
+- **PUT**: like POST, but the object already exists and gets updated
 - **DELETE**: without payload, remove some record
 
 Those three variants are implemented as `hgtd_tools.api.fetch_information`, `hgtd_tools.api.post_information`, `hgtd_tools.api.delete_information` handling the endpoint, headers etc. for you so you don't have to worry about anything besides the actual information received, posted or deleted.
@@ -47,7 +48,19 @@ pre-commit run --all-files
 
 ## Contributing
 
+### Firs time contributor?
+
 If you are developing features yourself or want to resolve an issue, please [Fork](https://gitlab.cern.ch/anstein/hgtd-tools/-/forks/new){target="_blank"} this repository and then submit a [Merge Request](https://gitlab.cern.ch/anstein/hgtd-tools/-/merge_requests/new){target="_blank"} to the [master branch](https://gitlab.cern.ch/anstein/hgtd-tools){target="_blank"}. Should you have a private fork (not recommended, as the main repo is by now public), add `anstein` as a member of your private fork with at least `Reporter` rights, such that during MR review, your reviewer can see the pipelines in your fork. If you give `Developer` rights, this will allow `anstein` to also push co-authored commits into your development-branch to ease the MR review and merging.
+
+!!! warning "Known problem with triggering downstream pipelines coming from a fork"
+
+    One may declare it a bug or a feature of gitlab (decide yourself :D), which currently prevents running a downstream pipeline directly from the merge request coming from a fork of the project. That is why only pre-commit will run (telling you about formatting etc.), and the actual api-testing needs to be manually triggered by `anstein` as repo owner, which executes a "Merged results" pipeline. It also has an upside, no arbitrary code can get executed downstream before a review.
+
+### Recurring contributor
+
+After your first MR, we can add you on the `Developers` list of the main repository, such that you can push branches inside the repo yourself without going through a fork. This should also allow triggering downstream pipelines more easily.
+
+### For all contributions: CI
 
 We run a set of basic pre-commit checks for your MR, so be prepared to modify the changed files according to the `.gitlab-ci.yaml` pipeline before your MR can be merged. Test your changes locally before pushing (and avoid using unneccessary CI time + core-h), using the instructions outlined in the pre-commit paragraph.
 
