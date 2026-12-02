@@ -13,8 +13,12 @@ Pass --no-children to ship only the roots, and --without-parent to leave the
 roots off while keeping their descendants.
 
 Each shipment item's comment is taken automatically from the part's
-comment_description; it is never typed by hand. Parts whose record lacks the
-field are completed from /part/{id}/ unless --no-fetch-part-comments is given.
+comment_description; it is never typed by hand. Parts obtained by traversal whose
+record lacks the field are completed from /part/{id}/ unless
+--no-fetch-part-comments is given. Roots resolved from a serial number are
+shipped with exactly the fields of the parts table they were resolved from, so
+no /part/{id}/ request is made for them — with --no-children that is what turns a
+large --csv into a single table download instead of one request per part.
 
 The shipment is POSTed to the ProdDB unless --dry-run is passed, in which case
 the payload is printed and nothing is written. A shipment cannot be created as
@@ -48,6 +52,10 @@ Examples:
     # single part, nothing else
     clever-ship 28833 -u anstein --no-children --from mainz --to test \\
         --company ups --dry-run
+
+    # many roots, roots only: one table download, no per-part fetch
+    clever-ship --csv all_FTs_SNs.csv --no-children --kind "Flex Tail" -u anstein \\
+        --from mainz --to cern --company dhl --dry-run
 
     # actually POST it
     clever-ship 28833,28834 -u anstein --from ihep --to ijclab --company dhl \\
@@ -251,7 +259,9 @@ def build_parser():
         "--no-children",
         dest="children",
         action="store_false",
-        help="ship only the part itself, without its recursive children "
+        help="ship only the part itself, without its recursive children; roots "
+        "resolved from a serial number are then taken from the parts table "
+        "already downloaded, without a per-part request "
         "(default: include all children)",
     )
     scope.add_argument(
@@ -325,7 +335,8 @@ def build_parser():
         dest="fetch_part_comments",
         action="store_false",
         help="do not fetch /part/{id}/ for parts whose record lacks "
-        "comment_description; their items get an empty comment "
+        "comment_description; their items get an empty comment. Serial-number "
+        "roots are never fetched, their items always come from the parts table "
         "(default: fetch)",
     )
     ship.add_argument("--from-contact", default=None, metavar="NAME")

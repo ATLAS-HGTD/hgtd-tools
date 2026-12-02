@@ -220,12 +220,18 @@ If you walked through the [install](getting_started/install.md) guide and you ac
 
 ??? tip "Using the `clever-ship` script to ship a part together with everything inside it"
 
-    When sending parts between institutes, you usually want the whole subtree: a Detector Unit with its Modules, a Module with its Module Flex and both Hybrids. Doing that by hand means walking the tree relation by relation. `clever-ship` walks it for you, resolves locations and the shipment company, and takes each shipment item's comment from the part's own `comment_description` — so nothing has to be typed twice. For more information, please read [clever-ship](use_cases/clever_ship.md).
+    When sending parts between institutes, you usually want the whole subtree: a Detector Unit with its Modules, a Module with its Module Flex and both Hybrids. Doing that by hand means walking the tree relation by relation. `clever-ship` walks it for you, resolves locations and the shipment company, and takes each shipment item's comment from the part's own `comment_description` — so nothing has to be typed twice. Roots can be `part_id`s, serial numbers with `--kind`, or a one-column CSV of serial numbers; a large list of serial numbers costs one parts-table download, not one request per part. For more information, please read [clever-ship](use_cases/clever_ship.md).
 
     Always inspect the payload first:
 
     ```shell
     clever-ship --sn 20WMO...01,20WMO...02 --kind Module -u <your-username> --from ijclab --to lpnhe --company dhl --list --dry-run
+    ```
+
+    For a batch of parts you only need the parts themselves, a CSV is much faster — the serial numbers are resolved from a single parts table and the resulting rows are shipped as they are, with no per-part request:
+
+    ```shell
+    clever-ship --csv all_FTs_SNs.csv --no-children --kind "Flex Tail" -u <your-username> --from mainz --to cern --company dhl --dry-run
     ```
 
     Then drop `--dry-run` to POST. A newly created shipment does **not** move any parts — that happens on reception.
