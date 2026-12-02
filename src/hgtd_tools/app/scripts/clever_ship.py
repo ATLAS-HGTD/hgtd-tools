@@ -3,7 +3,10 @@
 
 Each root can be given as a part_id or as a serial number plus the kind of part
 it belongs to; several roots may be combined, comma-separated, and are
-deduplicated (a part reachable from two roots is shipped once).
+deduplicated (a part reachable from two roots is shipped once). Roots can also be
+read from a prepared one-column CSV (--csv): header serial_number, whose values
+are resolved against the ProdDB, or header part_id together with
+--skip-existence-check, whose values are used as given without any lookup.
 
 By default the shipment contains each root itself plus every recursive child.
 Pass --no-children to ship only the roots, and --without-parent to leave the
@@ -30,6 +33,18 @@ Examples:
     clever-ship --sn 20WMO...01,20WMO...02 --kind Module -u anstein \\
         --from ihep --to ijclab --company dhl --dry-run
 
+    # serial numbers read from a one-column CSV (header: serial_number)
+    clever-ship --csv sns.csv --kind Module -u anstein \\
+        --from ihep --to ijclab --company dhl --dry-run
+
+    # same CSV, kind looked up per SN (every kind is tried)
+    clever-ship --csv sns.csv -u anstein --from ihep --to ijclab \\
+        --company dhl --dry-run
+
+    # CSV of part_ids (header: part_id) shipped as given: no DB lookup at all
+    clever-ship --csv part_ids.csv --skip-existence-check -u anstein \\
+        --from ihep --to ijclab --company dhl --dry-run
+
     # single part, nothing else
     clever-ship 28833 -u anstein --no-children --from mainz --to test \\
         --company ups --dry-run
@@ -42,6 +57,7 @@ Exit codes: 0 success, 1 runtime/API failure, 2 bad usage.
 """
 
 import argparse
+import csv
 import json
 import sys
 from datetime import datetime
@@ -50,6 +66,12 @@ from pathlib import Path
 from hgtd_tools import api, data, util
 
 AUTO_TRACKING_PREFIX = "auto"
+
+#: column --csv requires by default; matched case-insensitively, spaces trimmed
+CSV_SN_COLUMN = "serial_number"
+
+#: column --csv requires together with --skip-existence-check
+CSV_PART_ID_COLUMN = "part_id"
 
 
 def _split_csv(text):
@@ -81,6 +103,97 @@ def _parse_sns(value, parser):
     return sns
 
 
+def _dedupe_sns(sns, quiet=False):
+    """Drop repeated serial numbers, keeping the first occurrence."""
+    seen, unique = set(), []
+    for sn in sns:
+        if sn in seen:
+            if not quiet:
+                print(
+                    f"warning: serial number '{sn}' given more than once; using it once",
+                    file=sys.stderr,
+                )
+            continue
+        seen.add(sn)
+        unique.append(sn)
+    return unique
+
+
+def _read_id_csv(path, parser, column=CSV_SN_COLUMN):
+    """Values from a one-column CSV whose header is `column`.
+
+    `column` is 'serial_number' normally and 'part_id' under
+    --skip-existence-check: the file then holds part_ids, not serial numbers, and
+    is checked for that up front so a serial-number file cannot silently be read
+    as part_ids.
+
+    Tolerates a UTF-8 BOM, surrounding spaces, blank lines, trailing commas and
+    lines starting with '#'. Everything else is a usage error (exit code 2),
+    reported with the offending line number: this file drives what gets
+    shipped, so a typo must not silently select the wrong parts.
+    """
+    csv_path = Path(path)
+    try:
+        text = csv_path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        parser.error(f"--csv: cannot read '{path}': {e.strerror or e}")
+
+    rows = list(csv.reader(text.splitlines()))
+    rows = [(i, row) for i, row in enumerate(rows, start=1) if any(c.strip() for c in row)]
+    if not rows:
+        parser.error(f"--csv: '{path}' is empty (expected a header '{column}')")
+
+    header_lineno, header = rows[0]
+    header = [c.strip() for c in header]
+    if not header or header[0].lower() != column:
+        found = ", ".join(repr(c) for c in header) or "an empty line"
+        other = CSV_PART_ID_COLUMN if column == CSV_SN_COLUMN else CSV_SN_COLUMN
+        hint = ""
+        if header and header[0].lower() == other:
+            hint = f"; this file is a '{other}' file — " + (
+                "drop --skip-existence-check to look the serial numbers up"
+                if other == CSV_SN_COLUMN
+                else "add --skip-existence-check to pass part_ids through"
+            )
+        parser.error(
+            f"--csv: '{path}' line {header_lineno}: first row must be the header "
+            f"'{column}' (found {found}){hint}"
+        )
+    if len(header) > 1:
+        extra = ", ".join(repr(c) for c in header[1:])
+        parser.error(
+            f"--csv: '{path}' line {header_lineno}: expected exactly one column, "
+            f"'{column}'; unexpected column(s): {extra}"
+        )
+
+    values = []
+    for lineno, row in rows[1:]:
+        if row and row[0].strip().startswith("#"):
+            continue
+        if len(row) > 1 and any(c.strip() for c in row[1:]):
+            parser.error(
+                f"--csv: '{path}' line {lineno}: expected exactly one column, "
+                f"'{column}'; found {len(row)} non-empty column(s)"
+            )
+        value = row[0].strip() if row else ""
+        if not value:
+            continue
+        if column == CSV_PART_ID_COLUMN and not value.isdigit():
+            parser.error(
+                f"--csv: '{path}' line {lineno}: '{value}' is not a part_id "
+                f"(the '{column}' column needs integers; serial numbers are "
+                "resolved only when --skip-existence-check is off)"
+            )
+        values.append(value)
+
+    if not values:
+        parser.error(
+            f"--csv: '{path}' contains a header but no "
+            f"{'part_ids' if column == CSV_PART_ID_COLUMN else 'serial numbers'}"
+        )
+    return values
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="clever-ship",
@@ -95,7 +208,7 @@ def build_parser():
         nargs="*",
         default=[],
         metavar="PART_ID[,PART_ID...]",
-        help="root part_id(s), comma-separated (e.g. 28833,28834); may be combined with --sn",
+        help="root part_id(s), comma-separated (e.g. 28833,28834); may be combined with --sn/--csv",
     )
     root.add_argument(
         "--sn",
@@ -104,11 +217,33 @@ def build_parser():
         help="root serial number(s), comma-separated (e.g. 20WMO...01,20WMO...02); requires --kind",
     )
     root.add_argument(
+        "--csv",
+        default=None,
+        metavar="PATH",
+        help="read root serial numbers from a CSV file with one column, "
+        f"header '{CSV_SN_COLUMN}' (one SN per line); combined with "
+        "--sn and the positional part_ids. Every SN must exist in the "
+        "ProdDB. Uses --kind when given, otherwise tries every kind of "
+        f"part for each SN. With --skip-existence-check the header must "
+        f"be '{CSV_PART_ID_COLUMN}' and the column holds part_ids",
+    )
+    root.add_argument(
         "--kind",
         default=None,
         metavar="KoP",
-        help='kind of part the --sn roots belong to (e.g. "Detector"); '
-        "applies to every SN and is used only to resolve the part_ids",
+        help='kind of part the serial numbers belong to (e.g. "Detector"); '
+        "applies to every --sn and --csv SN and is used only to resolve "
+        "the part_ids",
+    )
+    root.add_argument(
+        "--skip-existence-check",
+        dest="skip_existence_check",
+        action="store_true",
+        help="do not look serial numbers up in the ProdDB: pass them through "
+        "as part_ids (numeric only, no API request, much faster for a "
+        f"large --csv, whose header must then be '{CSV_PART_ID_COLUMN}' "
+        f"instead of '{CSV_SN_COLUMN}'). Nothing then verifies that the "
+        "parts exist; also lifts the --kind requirement for --sn",
     )
 
     scope = p.add_argument_group("shipment scope")
@@ -373,19 +508,124 @@ def _scope_label(args):
     return "descendants only"
 
 
+def _kinds_to_search(kind):
+    """Kinds of part a SN is looked up in: the given one, or all of them."""
+    if kind is not None:
+        return [kind]
+    return sorted(data.KoPID_from_partKoPName)
+
+
+def _exact_sn_matches(parts, sn):
+    """Parts whose serial_number equals sn.
+
+    Mirrors util.resolve_part_id_by_sn: select_parts(sn_does_include=...) is a
+    substring filter, so the exact comparison has to be repeated here.
+    """
+    return [p for p in parts if str(p.get("serial_number")) == str(sn)]
+
+
+def _table_for_kind(kind, parts_table):
+    """(parts, responseText) for one kind, fetched at most once per run.
+
+    A single --csv can hold hundreds of SNs; resolve_part_id_by_sn fetches
+    /partslistbykop/{KoP_ID}/ on every call, so calling it per SN means one full
+    table download per SN. Fetching each kind's table once and matching locally
+    is the same lookup, done once.
+    """
+    if kind not in parts_table:
+        try:
+            parts_table[kind] = util.get_relevant_parts(kind)
+        except KeyError:
+            raise RuntimeError(
+                f"unknown kind of part '{kind}' for the SN lookup; choose from: "
+                f"{', '.join(sorted(data.KoPID_from_partKoPName))}"
+            ) from None
+        except Exception as e:
+            raise RuntimeError(
+                f"could not load parts of kind '{kind}': {type(e).__name__}: {e}"
+            ) from e
+    return parts_table[kind]
+
+
+def _resolve_sns(sns, kind, skip_existence_check=False):
+    """([(sn, part_id, kind)], {part_id: row}) for the serial numbers.
+
+    The second element holds the rows of the parts table(s) already downloaded
+    during resolution, keyed by part_id. Callers may use them in place of a
+    per-part /part/{id}/ request: they are the records the SN was resolved from,
+    so their fields (serial_number, comment_description, ...) are exactly what
+    the DB returned for that part.
+
+    With skip_existence_check the values are passed through as part_ids without
+    any API request: the fast path for a --csv whose column is `part_id` (or for
+    SNs verified out of band). Nothing then checks that the part exists, so a
+    typo surfaces later, as an empty selection or a failed traversal, instead of
+    naming the value.
+
+    Otherwise each value is verified against the ProdDB, batched per kind: the
+    parts table of a kind is downloaded once per run, and an unknown or
+    ambiguous SN is reported before anything is shipped. Deleted parts are not
+    considered, as util.get_relevant_parts filters them.
+    """
+    if skip_existence_check:
+        # the CSV reader has already rejected non-numeric values; values given
+        # via --sn are checked here, since --kind is not required in this mode
+        resolved = []
+        for value in sns:
+            if not value.isdigit():
+                raise RuntimeError(
+                    f"--skip-existence-check takes part_ids, but '{value}' is not "
+                    "numeric; drop the flag to resolve serial numbers instead"
+                )
+            resolved.append((value, int(value), None))
+        return resolved, {}
+
+    parts_table = {}
+    resolved, rows_by_pid = [], {}
+    for sn in sns:
+        by_pid = {}
+        for candidate in _kinds_to_search(kind):
+            parts, _ = _table_for_kind(candidate, parts_table)
+            exact = _exact_sn_matches(parts, sn)
+            if len(exact) > 1:
+                raise RuntimeError(
+                    f"Serial number '{sn}' of kind '{candidate}' is ambiguous: "
+                    f"part_ids {[int(p['part_id']) for p in exact]}"
+                )
+            if exact:
+                by_pid.setdefault(int(exact[0]["part_id"]), []).append(candidate)
+                rows_by_pid.setdefault(int(exact[0]["part_id"]), exact[0])
+        if not by_pid:
+            where = f"kind '{kind}'" if kind is not None else "any kind of part"
+            hint = "" if kind is not None else "; pass --kind to say which parts table to search"
+            raise RuntimeError(f"No part with serial number '{sn}' of {where}{hint}")
+        if len(by_pid) > 1:
+            detail = "; ".join(
+                f"part_id {pid}: {', '.join(kinds)}" for pid, kinds in sorted(by_pid.items())
+            )
+            raise RuntimeError(f"serial number '{sn}' is ambiguous ({detail}); pass --kind")
+        pid = next(iter(by_pid))
+        resolved.append((sn, pid, by_pid[pid][0]))
+    return resolved, rows_by_pid
+
+
 def _resolve_roots(args):
     """Part ids for all requested roots, deduplicated, order preserved."""
     ids = [int(r) for r in args.roots]
-    for sn in args.sn:
-        try:
-            pid = util.resolve_part_id_by_sn(sn, args.kind)
-        except Exception as e:
-            raise RuntimeError(f"{sn} ({args.kind}): {type(e).__name__}: {e}") from e
-        if pid is None:
-            raise RuntimeError(f"could not resolve serial number '{sn}' ({args.kind}) to a part_id")
-        if not args.quiet:
-            print(f"resolved {sn} ({args.kind}) -> part_id {pid}", file=sys.stderr)
-        ids.append(int(pid))
+
+    sns = list(args.sn) + [sn for sn in getattr(args, "csv_ids", []) if sn not in args.sn]
+    # rows of the parts table(s) already downloaded while resolving the SNs,
+    # keyed by part_id; used instead of a /part/{id}/ request where possible
+    args.resolved_rows = {}
+    if sns:
+        resolved, args.resolved_rows = _resolve_sns(
+            sns, args.kind, skip_existence_check=args.skip_existence_check
+        )
+        for sn, pid, matched_kind in resolved:
+            if not args.quiet:
+                origin = matched_kind or "part_id as given"
+                print(f"resolved {sn} ({origin}) -> part_id {pid}", file=sys.stderr)
+            ids.append(int(pid))
 
     seen, unique = set(), []
     for pid in ids:
@@ -400,6 +640,10 @@ def _resolve_roots(args):
 def _gather_parts(args, root_ids):
     """Parts to ship across all roots, deduplicated by part_id.
 
+    With --no-children a root whose row was already downloaded during SN
+    resolution is taken from there instead of being fetched from /part/{id}/
+    again; that is what makes a large --csv cheap.
+
     Returns (parts, per_root_counts, skipped_duplicates). Overlapping roots
     (one root contained in another's subtree) are the common source of
     duplicates; the part is shipped once.
@@ -408,9 +652,18 @@ def _gather_parts(args, root_ids):
     per_root = {}
     skipped = 0
 
+    resolved_rows = getattr(args, "resolved_rows", {})
+    args.reused_from_table = set()
     for root_id in root_ids:
         if not args.children:
-            batch = [util.get_info_of_part_id(root_id)[0]]
+            row = resolved_rows.get(int(root_id))
+            if row is not None:
+                # already in hand: the row the SN was resolved from, so no
+                # /part/{id}/ request is needed
+                batch = [row]
+                args.reused_from_table.add(int(root_id))
+            else:
+                batch = [util.get_info_of_part_id(root_id)[0]]
         else:
             batch = util.get_recursive_children(
                 root_id,
@@ -465,15 +718,43 @@ def main(argv=None):
             "(that is what moves the parts and sets the reception date)"
         )
     args.roots = _parse_part_ids(args.roots, parser)
-    args.sn = _parse_sns(args.sn, parser)
+    args.sn = _dedupe_sns(_parse_sns(args.sn, parser), quiet=args.quiet)
+    # with --skip-existence-check the CSV holds part_ids, so its header must be
+    # `part_id`; otherwise it holds serial numbers and must be `serial_number`
+    args.csv_ids = _dedupe_sns(
+        _read_id_csv(
+            args.csv,
+            parser,
+            column=CSV_PART_ID_COLUMN if args.skip_existence_check else CSV_SN_COLUMN,
+        )
+        if args.csv is not None
+        else [],
+        quiet=args.quiet,
+    )
+    # a value given both ways is used once, keeping the explicit --sn entry
+    overlap = set(args.sn) & set(args.csv_ids)
+    if overlap:
+        if not args.quiet:
+            print(
+                "warning: serial number(s) given both via --sn and --csv: "
+                + ", ".join(sorted(overlap))
+                + "; using them once",
+                file=sys.stderr,
+            )
+        args.csv_ids = [v for v in args.csv_ids if v not in overlap]
 
     # --- root selection
-    if not args.roots and not args.sn:
-        parser.error("give at least one PART_ID, or --sn together with --kind")
-    if args.sn and not args.kind:
-        parser.error("--sn requires --kind (which parts table to search)")
-    if not args.sn and args.kind is not None:
-        parser.error("--kind only resolves --sn; use --child-kind for the traversal")
+    if not args.sn and not args.csv_ids and args.kind is not None:
+        parser.error(
+            "--kind only resolves serial numbers (--sn/--csv); use --child-kind for the traversal"
+        )
+    if args.sn and not args.kind and not args.skip_existence_check:
+        parser.error(
+            "--sn requires --kind (which parts table to search), "
+            "unless --skip-existence-check is given"
+        )
+    if not args.roots and not args.sn and not args.csv_ids:
+        parser.error("give at least one PART_ID, --sn together with --kind, or --csv")
 
     # --- scope sanity
     if not args.children and not args.include_root:
@@ -550,8 +831,11 @@ def main(argv=None):
     tracking_number = args.tracking_number or _auto_tracking_number()
 
     if args.fetch_part_comments:
+        # parts reused from the downloaded parts table are shipped as they are;
+        # fetching /part/{id}/ just for their comment would undo the speedup
+        to_fetch = [p for p in parts if int(p["part_id"]) not in args.reused_from_table]
         try:
-            util.backfill_part_comments(parts)
+            util.backfill_part_comments(to_fetch)
         except Exception as e:
             print(f"error: could not fetch part comments: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
