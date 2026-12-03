@@ -3118,13 +3118,14 @@ class App(customtkinter.CTk):
         if not self._logged_in():
             return
         for entry in self.this_DU_relations_MODULE:
+            parents_of_child_module = []
             try:
-                parents_of_child_module, self.responseText = util.get_parents(
+                parents_of_child_module, self.last_responseText = util.get_parents(
                     entry["part"]["part_id"], ofKind="Slot"
                 )
             except _REQUEST_EXCEPTIONS as e:
                 self.last_responseText = str(e)
-            if not self._report_api_status(expected_prefix="200"):
+            if not self._report_api_status(expected_prefix="20"):  # GET *and* POST tolerant
                 self._show_error("Parents could not be loaded from ProdDB API.")
                 return
             for r in parents_of_child_module:
