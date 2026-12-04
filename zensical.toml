@@ -76,6 +76,7 @@ nav = [
         "use_cases/clever_ship.md",
         "use_cases/receive_shipment.md",
         "use_cases/count.md",
+        "use_cases/ai_based_ft_sn_scan.md",
     ]},
     {"Reporting" = [
         "reporting/report_stats.md",

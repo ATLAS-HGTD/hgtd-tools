@@ -67,9 +67,9 @@ You should grab a recent commit from `master`, ideally by updating your fork on 
 The same instructions as for users apply, with the addition that you do install any modified python modules from the local source in editable mode. Head into your own local clone of the project (`cd hgtd-tools`) and then do:
 
 ```bash
-pip install -e ".[dev,dev-extra,docs,gui]" --upgrade
+pip install -e ".[ai,dev,dev-extra,docs,gui]" --upgrade
 ```
 
-This will upgrade all available optional dependencies (also those for development, documentation building and of course the GUI) and allow you to work on the code yourself.
+This will upgrade all available optional dependencies (also those for AI-assisted image recognition, development, documentation building and of course the GUI) and allow you to work on the code yourself.
 
 *Last updated: {{ last_updated }}*

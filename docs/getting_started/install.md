@@ -1,6 +1,6 @@
 # Install
 
-This suite is written in python, and after placing yourself into a virtual environment or conda environment (more on that below), the tools themselves can be installed via `pip install hgtd-tools` (or with optional dependencies, such as `pip install "hgtd-tools[gui]"`). Presently the optional dependencies are: `[dev,dev-extra,docs,gui]`, you can mix them in any combination.
+This suite is written in python, and after placing yourself into a virtual environment or conda environment (more on that below), the tools themselves can be installed via `pip install hgtd-tools` (or with optional dependencies, such as `pip install "hgtd-tools[gui]"`). Presently the optional dependencies are: `[ai,dev,dev-extra,docs,gui]`, you can mix them in any combination.
 
 The package is now published on [PyPI](https://pypi.org/project/hgtd-tools/){target="_blank"}, so installing it **no longer requires cloning the gitlab repository** — cloning is only needed if you want to develop the tools themselves (see the [Developer setup](#developer-setup) section below). Detailed step-by-step instructions differ slightly depending on platform (especially relevant for the GUI part). Linux users should go the install route via conda if they wish to use the GUI, because it depends on `Tk`. The corresponding `env-312-withTk-linux.yml` file is provided in the root of the [gitlab repository](https://gitlab.cern.ch/anstein/hgtd-tools){target="_blank"} — just download it and follow the step-by-step instructions below.
 
@@ -75,10 +75,11 @@ The following documentation pages assume you can successfully activate the `(hgt
 Depending on what features you are developing, you can install optional dependencies. To make sure your install picks up the local changes (editable), use the `-e .` notation for `pip` instead of pulling a fixed version from PyPI directly:
 
 ```bash
-pip install -e ".[dev,dev-extra,docs,gui]"
+pip install -e ".[ai,dev,dev-extra,docs,gui]"
 ```
 The example above installs all optional dependencies, but the command depends on what you are working on.
 
+- `ai`: ollama and opencv, at present used for image recognition (flex tail serial number processing).
 - `dev`: minimum for development, as it installs [`pre-commit`](../development/dev.md#pre-commit). Every commit should be automatically checked with this tool. Additionally, Jupyter Lab is included, allowing you to learn from / with example `.ipynb` notebooks.
 - `dev-extra`: the project owner/maintainer's extras, used for building the package and uploading to PyPI.
 - `docs`: when you modify the documentation, this allows local serving / building static sites of the docs with Zensical.

@@ -37,6 +37,7 @@ dev = [ "jupyterlab>=4.4", "pre-commit>=4.3" ]
 dev-extra = [ "build", "twine" ]
 docs = [ "markdown>=3", "zensical>=0.1" ]
 gui = [ "customtkinter>=5.2.2", "pillow>=10" ]
+ai = [ "ollama", "opencv-python" ]
 [project.urls]
 Documentation = "https://hgtd-tools.docs.cern.ch/"
 Homepage = "https://gitlab.cern.ch/anstein/hgtd-tools"
@@ -58,6 +59,9 @@ report-stats = "hgtd_tools.app.scripts.report_stats:main"
 hgtd-tree = "hgtd_tools.app.scripts.tree:main"
 clever-ship = "hgtd_tools.app.scripts.clever_ship:main"
 receive-shipment = "hgtd_tools.app.scripts.receive_shipment:main"
+# ai part
+scan-ft-sn = "hgtd_tools.app.ai.scan_ft_sn_ollama:main"
+review-ft-sn = "hgtd_tools.app.ai.review_ft_sn_flagged:main"
 [project.entry-points."markdown.extensions"]
 zensical_git_dates = "hgtd_tools.zensical_git_dates.extension:GitDatesExtension"
 
