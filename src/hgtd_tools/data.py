@@ -88,6 +88,10 @@ relevant_manufacturer_IDs_by_shortname = {
     "test": 1161,
     "IHEP-IME": 1021,
     "USTC-IME": 1041,
+    "FT_C": 1182,
+    "FT_G": 1181,
+    "FT_M": 1281,
+    "FT_S": 1201,
 }
 ## Serial Number decoding / encoding helpers
 ### defintion of chars in MO SNs: site
