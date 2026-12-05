@@ -4,13 +4,15 @@
 *DS_Store
 
 # ================================================================
-# Jupyter notebooks for testing
+# Jupyter notebooks for testing and previous code variants
 # ================================================================
 *.ipynb_checkpoints*
 **/.ipynb_checkpoints/
 src/hgtd_tools/assets/.ipynb_checkpoints/__init__-checkpoint.py
 .virtual_documents*
 *.ipynb
+src/hgtd_tools/app/ai/old*
+src/hgtd_tools/app/ai/intermediate*
 
 # ================================================================
 # Development, local only, envs

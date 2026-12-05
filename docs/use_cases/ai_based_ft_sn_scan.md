@@ -3,7 +3,7 @@
 ## Local setup
 
 1. Get [ollama](https://ollama.com/download). Install it for your system. I did (from inside macOS Terminal: `curl -fsSL https://ollama.com/install.sh | sh`).
-2. Pull a model for local usage. I picked: `ollama pull qwen2.5vl:3b` which should work also on lower-VRAM systems.
+2. Pull a model for local usage. I picked: `ollama pull qwen2.5vl:7b` which should work also on lower-VRAM systems.
 3. Install `hgtd-tools` with optional ai dependencies: `pip install -e ".[ai]" --upgrade` (or, if you are full-scale developing the framework, all optional dependencies: `pip install -e ".[ai,dev,dev-extra,docs,gui]" --upgrade`).
 
 ## Run over your pictures

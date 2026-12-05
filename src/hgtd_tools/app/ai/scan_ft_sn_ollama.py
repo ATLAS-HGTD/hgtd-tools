@@ -34,6 +34,7 @@ __all__ = [
     "match_prefix",
     "discover_images",
     "build_prompt",
+    "crop_text_bands",
     "enhance_faint_ink",
     "run_extraction",
     "build_reports",
@@ -108,11 +109,18 @@ VALID_PREFIXES: list[str] = [
     "20WFTCP1F01",
 ]
 
-DEFAULT_MODEL = "qwen2.5vl:3b"
+DEFAULT_MODEL = "qwen2.5vl:7b"
 DEFAULT_EXTENSIONS = (".png", ".jpg", ".jpeg")
 DEFAULT_OUTLIER_WINDOW = 50  # flag counters more than +/- 50 from the lot median
 DEFAULT_RETRIES = 10  # attempts per image before it is left pending
+DEFAULT_NUM_CTX = 8192  # context window: 62 prefixes + image + JSON output
+DEFAULT_NUM_PREDICT = 1024  # generous: a truncated answer is invalid JSON
+PARSE_ATTEMPTS = 2  # a truncated/valid-JSON failure is deterministic
 DEFAULT_RETRY_DELAY = 1.0  # seconds; scaled linearly per attempt (0 disables)
+DEFAULT_ENHANCE_MODE = (
+    "lab"  # "blue" | "lab" | "bstar" | "counter" | "counterinv" | "astar" | "sat"
+)
+DEFAULT_CLIP_LIMIT = 2.0
 UNKNOWN_PREFIX = "_unknown"
 PROGRESS_FILE = "progress.jsonl"
 
@@ -156,6 +164,7 @@ CSV_COLUMNS = [
     "subdir_prefix",
     "is_duplicate",
     "is_outlier",
+    "is_impossible",
     "needs_review",
 ]
 
@@ -166,6 +175,8 @@ AUDIT_COLUMNS = [
     "counter_span",
     "est_yield_pct",
     "duplicates_to_check",
+    "ordered_total",
+    "missing",
 ]
 
 
@@ -186,20 +197,43 @@ def match_prefix(raw_prefix: str, valid_list: list[str] | None = None) -> tuple[
     return cleaned, "UNKNOWN_PREFIX"
 
 
+_COUNTER_TRANS = str.maketrans(
+    {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8"}
+)
+
+
+def normalise_counter(raw_counter) -> tuple[str, bool, bool]:
+    """Normalise OCR confusions (O->0, S->5, ...) and validate 3 digits.
+
+    Returns ``(counter_text, is_clean_3_digits, was_repaired)``.  ``was_repaired``
+    is True when the model lost a leading zero (``4`` or ``4.0`` instead of
+    ``004``); such a read must not look as trustworthy as a literal ``004``.
+    """
+    text = _as_counter_text(raw_counter)
+    if not text:
+        return "", False, False
+    fixed = text.translate(_COUNTER_TRANS)
+    repaired = False
+    match = re.fullmatch(r"(\d+)(?:[.,]0+)?", fixed)  # "4.0" -> "4"
+    if match:
+        digits = match.group(1)
+        if len(digits) < 3:
+            fixed, repaired = digits.zfill(3), True  # "4" -> "004"
+    ok = len(fixed) == 3 and fixed.isdigit()
+    return fixed, ok, repaired
+
+
 def clean_counter(raw_counter: str) -> tuple[str, bool]:
-    """Normalise OCR confusions (O->0, S->5, ...) and validate 3 digits."""
-    trans = str.maketrans(
-        {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8"}
-    )
-    fixed = str(raw_counter).strip().upper().translate(trans)
-    return fixed, (len(fixed) == 3 and fixed.isdigit())
+    """Backwards-compatible wrapper: ``(counter, is_clean_3_digits)``."""
+    fixed, ok, _ = normalise_counter(raw_counter)
+    return fixed, ok
 
 
 def split_readout(
     raw_prefix: str,
     raw_counter: str,
     valid_list: list[str] | None = None,
-) -> tuple[str, str, str, bool]:
+) -> tuple[str, str, str, bool, bool]:
     """Split a model read-out into prefix and counter, tolerating messy answers.
 
     Handles the two failure modes seen in practice: the model puts the whole
@@ -221,8 +255,8 @@ def split_readout(
             prefix, counter = head, tail
 
     fixed_prefix, prefix_status = match_prefix(prefix, valid_list)
-    fixed_counter, counter_ok = clean_counter(counter)
-    return fixed_prefix, prefix_status, fixed_counter, counter_ok
+    fixed_counter, counter_ok, counter_repaired = normalise_counter(counter)
+    return fixed_prefix, prefix_status, fixed_counter, counter_ok, counter_repaired
 
 
 def safe_dirname(prefix: str) -> str:
@@ -266,40 +300,134 @@ def prefix_from_path(path: Path, valid_list: list[str] | None = None) -> str:
     return ""
 
 
-def build_prompt(valid_prefixes: list[str], expected_prefix: str = "") -> str:
-    """Prompt for one sheet; kept strict so the model cannot invent counters."""
+def build_prompt(
+    valid_prefixes: list[str],
+    expected_prefix: str = "",
+) -> str:
+    """Prompt for one sheet; kept strict so the model cannot invent counters.
+
+    When ``expected_prefix`` is known (it comes from the picture's directory),
+    only that one prefix is shown to the model.  Dumping all 62 prefixes into
+    the prompt is what made the model guess and mix prefixes, and it also ate
+    context that the answer needs.
+
+    The number of parts ordered under a prefix is deliberately NOT mentioned:
+    stating it made the model invent entries to fill the quota.  It is used as
+    a report-side sanity check instead (see ``build_reports``).
+    """
+    if expected_prefix:
+        prefix_block = f"The prefix printed on every part of this sheet is {expected_prefix}.\n"
+    else:
+        prefix_block = "Valid prefixes: " + ", ".join(valid_prefixes) + "\n"
+
     prompt = f"""
 Read every flex-PCB part visible in this image from top to bottom.
 
 Each part carries two markings:
-1. A bold 11-character prefix, for example {valid_prefixes[0]}.
+1. A bold 11-character prefix.
 2. Immediately to the right of that prefix, a faint 3-digit counter (000-999).
    Look very closely at those faint digits.
 
-Valid prefixes: {", ".join(valid_prefixes)}
-
+{prefix_block}
 Rules:
-- The counter is EXACTLY three digits, 0-9 only, for example 007 or 142.
+- The counter is ALWAYS three characters, 0-9 only, written as a string:
+  for example 007, 042, 123. Keep the leading zeros.
 - Never return words, labels, placeholders, file names or descriptions as a counter.
 - Never copy the prefix into the counter. The counter is only the three digits.
-- Ignore the separate 4-digit number (such as 4426) printed on the second line below the prefix.
+- Ignore the separate 4-digit number (4426) printed on the second line below the prefix.
 - If you cannot read three digits with confidence, set counter to "" (empty string)
   and set is_counter_blurry=true. An empty counter is better than a guess.
 - Set is_counter_blurry=true whenever any of the three digits is uncertain.
 - Report every part in the image, ordered from top to bottom, using
-  position_top_to_bottom = 1, 2, 3, ...
+  position_top_to_bottom = 1, 2, ...
+- Do not invent parts. If you think you see fewer parts, report fewer; never
+  add an entry just to fill a position.
 """
     if expected_prefix:
         prompt += (
-            f"\nAll parts on this sheet belong to the prefix {expected_prefix}; "
-            "if the digits differ, still report what you actually see.\n"
+            f"\nEvery part on this sheet belongs to the prefix {expected_prefix}; "
+            "report that prefix for every part.\n"
         )
     return prompt.strip()
 
 
-def enhance_faint_ink(image_path: Path, out_path: Path) -> Path:
-    """Boost contrast on yellow polyimide so faint counter digits become legible."""
+ENHANCE_MODES = ("blue", "lab", "bstar", "counter", "counterinv", "astar", "sat")
+
+
+def crop_text_bands(img, pad_y: int = 35):
+    """Find horizontal rows containing engraved markings and stack them tightly.
+
+    Eliminates blank polyimide/background regions between parts so the VLM
+    vision encoder preserves maximum pixel resolution on the 3-digit counters.
+    """
+    import cv2
+    import numpy as np
+
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    grad_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    row_energy = np.mean(np.abs(grad_x), axis=1)
+    thresh = np.percentile(row_energy, 75)
+    active = row_energy > thresh
+
+    bands: list[tuple[int, int]] = []
+    in_band = False
+    start = 0
+    for y, val in enumerate(active):
+        if val and not in_band:
+            start, in_band = y, True
+        elif not val and in_band:
+            if y - start > 15:
+                bands.append((max(0, start - pad_y), min(img.shape[0], y + pad_y)))
+            in_band = False
+    if in_band and (img.shape[0] - start > 15):
+        bands.append((max(0, start - pad_y), img.shape[0]))
+
+    if not bands:
+        return img
+
+    merged = [bands[0]]
+    for s, e in bands[1:]:
+        if s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+
+    strips = [img[s:e, :] for s, e in merged]
+    return np.vstack(strips)
+
+
+def enhance_faint_ink(
+    image_path: Path,
+    out_path: Path,
+    *,
+    mode: str = DEFAULT_ENHANCE_MODE,
+    clip_limit: float = DEFAULT_CLIP_LIMIT,
+    crop_bands: bool = True,
+) -> Path:
+    """Boost contrast so faint counter digits become legible.
+
+    ``mode="blue"`` extracts the Blue BGR channel, which absorbs the orange/yellow
+    polyimide background and makes the printed grey counter digits stand out.
+    ``mode="lab"`` equalises the L channel and keeps the yellow colour, so the
+    sheet still looks like a photo (good for a human reviewer).
+    ``mode="bstar"`` uses the Lab b* channel instead: yellow polyimide sits at a
+    high b*, neutral grey ink sits near 128, so the ink/background separation is
+    much larger than in L.  The result is a grayscale image with bright ink.
+
+    The counter is faint light grey PRINTED ink, while the prefix is laser
+    ENGRAVED relief; the engraved prefix barely changes b* and is therefore
+    suppressed by the b* modes, which is what we want (the prefix is supplied by
+    the prompt anyway).  ``mode="counter"`` is b* without inversion and with a
+    median filter, so the grey ink is dark on a bright background (the polarity
+    VLMs read most reliably); ``mode="counterinv"`` is the same but inverted, to
+    separate the effect of the denoise from the effect of the polarity.
+    """
     import cv2  # local import: opencv is an optional dependency
+
+    if mode not in ENHANCE_MODES:
+        raise ValueError(
+            f"unknown enhancement mode {mode!r}; choose from {', '.join(ENHANCE_MODES)}"
+        )
 
     img = cv2.imread(str(image_path))
     if img is None:
@@ -308,11 +436,44 @@ def enhance_faint_ink(image_path: Path, out_path: Path) -> Path:
         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     elif img.shape[2] == 4:  # RGBA PNG
         img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    ll, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=4.0, tileGridSize=(8, 8))
-    cl = clahe.apply(ll)
-    enhanced = cv2.cvtColor(cv2.merge((cl, a, b)), cv2.COLOR_LAB2BGR)
+
+    if crop_bands:
+        img = crop_text_bands(img)
+
+    tiles = max(8, round(min(img.shape[:2]) / 64))  # ~64 px tiles
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(tiles, tiles))
+
+    if mode == "blue":
+        blue = cv2.split(img)[0]
+        channel = clahe.apply(blue)
+        channel = cv2.normalize(channel, None, 0, 255, cv2.NORM_MINMAX)
+        enhanced = cv2.cvtColor(channel, cv2.COLOR_GRAY2BGR)
+    elif mode == "lab":
+        lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+        ll, a, b = cv2.split(lab)
+        enhanced = cv2.cvtColor(cv2.merge((clahe.apply(ll), a, b)), cv2.COLOR_LAB2BGR)
+    else:
+        lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+        ll, a, b = cv2.split(lab)
+        if mode == "bstar":
+            # yellow background = high b*, grey ink = b* around 128.
+            # invert so the ink becomes the bright foreground the model expects.
+            channel = 255 - b
+        elif mode in ("counter", "counterinv"):
+            # the engraved prefix is near-neutral in b* and mostly disappears;
+            # the median filter suppresses the specular rim of the engraving,
+            # which would otherwise dominate the CLAHE tile histograms.
+            channel = cv2.medianBlur(b, 3)
+            if mode == "counterinv":
+                channel = 255 - channel
+        elif mode == "astar":
+            channel = a  # green/magenta axis, for non-neutral inks
+        else:  # "sat"
+            channel = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[:, :, 1]
+        channel = clahe.apply(channel)
+        channel = cv2.normalize(channel, None, 0, 255, cv2.NORM_MINMAX)
+        enhanced = cv2.cvtColor(channel, cv2.COLOR_GRAY2BGR)
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(out_path), enhanced)
     return out_path
@@ -321,12 +482,58 @@ def enhance_faint_ink(image_path: Path, out_path: Path) -> Path:
 # ==========================================
 # 3. LOCAL EXTRACTION (no rate limits)
 # ==========================================
+def _salvage_items(content: str) -> list[dict]:
+    """Recover complete items from a truncated JSON answer.
+
+    Ollama can stop mid-object (num_predict/num_ctx exhausted); the finished
+    items before the cut are still valid and worth keeping.
+    """
+    start = content.find('"items"')
+    if start < 0:
+        return []
+    start = content.find("[", start)
+    if start < 0:
+        return []
+    items: list[dict] = []
+    depth = 0
+    obj_start = None
+    for pos in range(start + 1, len(content)):
+        char = content[pos]
+        if char == "{":
+            if depth == 0:
+                obj_start = pos
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0 and obj_start is not None:
+                try:
+                    items.append(json.loads(content[obj_start : pos + 1]))
+                except json.JSONDecodeError:
+                    pass
+                obj_start = None
+        elif char == "]" and depth == 0:
+            break
+    return items
+
+
 def _parse_response(content: str) -> list[dict]:
     """Parse and normalise the model's JSON answer into a list of item dicts."""
     try:
         payload = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"model did not return valid JSON: {content[:200]!r}") from exc
+        salvaged = _salvage_items(content)
+        if salvaged:
+            print(
+                f"warning: JSON answer was cut off after {len(content)} chars; "
+                f"salvaged {len(salvaged)} complete item(s)",
+                file=sys.stderr,
+            )
+            payload = {"items": salvaged}
+        else:
+            raise RuntimeError(
+                f"model did not return valid JSON ({len(content)} chars): "
+                f"{content[:200]!r} ... {content[-120:]!r}"
+            ) from exc
 
     if isinstance(payload, dict):
         items = payload.get("items") or payload.get("parts") or []
@@ -366,6 +573,9 @@ def _as_counter_text(value) -> str:
         return ""
     if isinstance(value, int):
         return f"{value:03d}" if 0 <= value <= 999 else str(value)
+    if isinstance(value, float):
+        # the model answers 4.0 for the counter 004
+        return f"{int(value):03d}" if value.is_integer() and 0 <= value <= 999 else ""
     text = str(value).strip().upper()
     # the model sometimes answers "none"/"n/a"/"unknown" instead of ""
     return "" if text in {"NONE", "NULL", "N/A", "NA", "UNKNOWN", "UNCLEAR", "-"} else text
@@ -411,6 +621,8 @@ def _chat_with_retries(
     image_path: Path,
     retries: int = DEFAULT_RETRIES,
     retry_delay: float = DEFAULT_RETRY_DELAY,
+    num_ctx: int = DEFAULT_NUM_CTX,
+    num_predict: int = DEFAULT_NUM_PREDICT,
     log=print,
     label: str = "",
 ) -> list[dict]:
@@ -435,12 +647,22 @@ def _chat_with_retries(
                     }
                 ],
                 format=SHEET_SCHEMA,
-                options={"temperature": 0.0},
+                options={
+                    "temperature": 0.0,
+                    "num_ctx": num_ctx,
+                    "num_predict": num_predict,
+                },
             )
             items = _parse_response(response.message.content)
             if items or attempt == attempts:
                 return items
             last_error = RuntimeError("model returned no parts")
+        except RuntimeError as exc:
+            # a truncated or malformed answer repeats identically at
+            # temperature 0, so do not burn 10 attempts on it
+            last_error = exc
+            if "did not return valid JSON" in str(exc) and attempt >= PARSE_ATTEMPTS:
+                break
         except Exception as exc:  # noqa: BLE001 - retried below
             last_error = exc
         if attempt < attempts:
@@ -460,10 +682,15 @@ def run_extraction(
     host: str | None = None,
     valid_prefixes: list[str] | None = None,
     enhance: bool = True,
+    enhance_mode: str = DEFAULT_ENHANCE_MODE,
+    clip_limit: float = DEFAULT_CLIP_LIMIT,
+    crop_bands: bool = True,
     force: bool = False,
     limit: int | None = None,
     retries: int = DEFAULT_RETRIES,
     retry_delay: float = DEFAULT_RETRY_DELAY,
+    num_ctx: int = DEFAULT_NUM_CTX,
+    num_predict: int = DEFAULT_NUM_PREDICT,
     log=print,
 ) -> Path:
     """Run the vision model over ``images`` and append results to ``progress.jsonl``."""
@@ -502,7 +729,13 @@ def run_extraction(
 
             try:
                 if enhance:
-                    enhance_faint_ink(img_path, enhanced_path)
+                    enhance_faint_ink(
+                        img_path,
+                        enhanced_path,
+                        mode=enhance_mode,
+                        clip_limit=clip_limit,
+                        crop_bands=crop_bands,
+                    )
                     vision_input = enhanced_path
                 else:
                     vision_input = img_path
@@ -514,6 +747,8 @@ def run_extraction(
                     image_path=vision_input,
                     retries=retries,
                     retry_delay=retry_delay,
+                    num_ctx=num_ctx,
+                    num_predict=num_predict,
                     log=log,
                     label=rel,
                 )
@@ -548,9 +783,15 @@ def build_reports(
     out_dir: Path,
     valid_prefixes: list[str] | None = None,
     outlier_window: int = DEFAULT_OUTLIER_WINDOW,
+    prefix_bounds: dict[str, int] | None = None,
     log=print,
 ) -> dict[str, Path]:
-    """Turn the progress log into one CSV (+audit) per prefix and a combined set."""
+    """Turn the progress log into one CSV (+audit) per prefix and a combined set.
+
+    ``prefix_bounds`` (prefix -> parts ordered, from ``prefix_histogram.csv``) is
+    used only as a sanity check here: an image can never show more parts than
+    were ordered under its prefix.
+    """
     valid_prefixes = list(valid_prefixes or VALID_PREFIXES)
     if not progress_path.exists():
         raise FileNotFoundError(f"no progress file at {progress_path}")
@@ -562,9 +803,13 @@ def build_reports(
         for item in record.get("items", []):
             raw_prefix = str(item.get("prefix") or "")
             raw_counter = str(item.get("counter") or "")
-            fixed_prefix, prefix_status, fixed_counter, counter_ok = split_readout(
-                raw_prefix, raw_counter, valid_prefixes
-            )
+            (
+                fixed_prefix,
+                prefix_status,
+                fixed_counter,
+                counter_ok,
+                counter_repaired,
+            ) = split_readout(raw_prefix, raw_counter, valid_prefixes)
             mismatch = bool(subdir_prefix) and fixed_prefix != subdir_prefix
             # only build a serial from a known prefix and a clean 3-digit counter;
             # anything else stays blank instead of polluting the serial column
@@ -578,18 +823,39 @@ def build_reports(
                     "counter": fixed_counter,
                     "prefix_status": prefix_status,
                     "counter_valid": counter_ok,
-                    "blurry_flag": bool(item.get("is_counter_blurry", False)),
+                    "blurry_flag": bool(item.get("is_counter_blurry", False)) or counter_repaired,
                     "raw_prefix": raw_prefix,
                     "raw_counter": raw_counter,
                     "subdir_prefix": subdir_prefix,
                     "is_duplicate": False,
                     "is_outlier": False,
+                    "is_impossible": False,
                     "needs_review": (prefix_status != "EXACT")
                     or (not counter_ok)
                     or bool(item.get("is_counter_blurry", False))
+                    or counter_repaired
                     or mismatch,
                 }
             )
+
+    # impossible sheets: more parts on one image than were ever ordered
+    if prefix_bounds:
+        per_image: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        for row in rows:
+            if row["prefix"] in prefix_bounds:
+                per_image[(row["image_file"], row["prefix"])].append(row)
+        for (image_file, prefix), group in per_image.items():
+            limit = prefix_bounds[prefix]
+            if len(group) > limit:
+                for row in group:
+                    row["is_impossible"] = True
+                    row["needs_review"] = True
+                log(
+                    f"warning: {image_file} reports {len(group)} parts for "
+                    f"{prefix}, but only {limit} were ordered"
+                )
+    for row in rows:
+        row.setdefault("is_impossible", False)
 
     # duplicates across the whole campaign
     serial_counts = Counter(r["full_serial"] for r in rows if r["full_serial"])
@@ -617,7 +883,7 @@ def build_reports(
     # combined tables
     out_dir.mkdir(parents=True, exist_ok=True)
     written["serials"] = _write_csv(out_dir / "serials_all.csv", rows, CSV_COLUMNS)
-    audit = audit_rows(rows)
+    audit = audit_rows(rows, prefix_bounds)
     written["audit"] = _write_csv(out_dir / "audit_all.csv", audit, AUDIT_COLUMNS)
 
     # one subdirectory per prefix
@@ -627,7 +893,7 @@ def build_reports(
         known = prefix in valid_prefixes
         if known:
             _write_csv(folder / "serials.csv", prefix_rows, CSV_COLUMNS)
-            _write_csv(folder / "audit.csv", audit_rows(prefix_rows), AUDIT_COLUMNS)
+            _write_csv(folder / "audit.csv", audit_rows(prefix_rows, prefix_bounds), AUDIT_COLUMNS)
             written[prefix] = folder / "serials.csv"
 
     flagged = sum(1 for r in rows if r["needs_review"])
@@ -640,7 +906,11 @@ def build_reports(
     return written
 
 
-def audit_rows(rows: list[dict]) -> list[dict]:
+def audit_rows(
+    rows: list[dict],
+    prefix_bounds: dict[str, int] | None = None,
+) -> list[dict]:
+    """Per-prefix audit; ``prefix_bounds`` adds how many parts are still missing."""
     audit: list[dict] = []
     by_prefix: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
@@ -662,8 +932,18 @@ def audit_rows(rows: list[dict]) -> list[dict]:
                 "counter_span": f"{present[0]:03d}-{present[-1]:03d}",
                 "est_yield_pct": f"{yield_pct}%",
                 "duplicates_to_check": ", ".join(dups) if dups else "None",
+                "ordered_total": "",
+                "missing": "",
             }
         )
+    if prefix_bounds:
+        seen = {a["prefix"]: a for a in audit}
+        for prefix, total in prefix_bounds.items():
+            entry = seen.get(prefix)
+            if entry is None:
+                continue
+            entry["ordered_total"] = total
+            entry["missing"] = max(0, total - int(entry["passing_units_scanned"]))
     return audit
 
 
@@ -692,6 +972,31 @@ def _load_prefixes(args: argparse.Namespace) -> list[str]:
             if line.strip() and not line.startswith("#")
         ]
     return [p.upper() for p in prefixes] or list(VALID_PREFIXES)
+
+
+def load_prefix_bounds(path: Path | None) -> dict[str, int]:
+    """Map prefix -> maximum number of parts that can appear on one sheet.
+
+    Reads ``prefix_histogram.csv`` (columns ``prefix,count``); an unreadable or
+    missing file simply yields no bounds, which leaves the prompt unchanged.
+    """
+    if path is None:
+        return {}
+    path = Path(path)
+    if not path.exists():
+        print(f"warning: no prefix histogram at {path}", file=sys.stderr)
+        return {}
+    bounds: dict[str, int] = {}
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            prefix = (row.get("prefix") or "").strip().upper()
+            try:
+                count = int(float(row.get("count") or ""))
+            except ValueError:
+                continue
+            if prefix and count > 0:
+                bounds[prefix] = count
+    return bounds
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -732,12 +1037,42 @@ def build_parser() -> argparse.ArgumentParser:
         "--prefixes-file", type=Path, default=None, help="file with one valid prefix per line"
     )
     parser.add_argument(
+        "--prefix-histogram",
+        type=Path,
+        default=None,
+        help="CSV with columns 'prefix,count' (parts ordered per prefix); the "
+        "count caps how many parts the model may report on one sheet",
+    )
+    parser.add_argument(
         "--outlier-window",
         type=int,
         default=DEFAULT_OUTLIER_WINDOW,
         help="flag counters further than this from the lot median",
     )
     parser.add_argument("--limit", type=int, default=None, help="process at most N new images")
+    parser.add_argument(
+        "--enhance-mode",
+        choices=ENHANCE_MODES,
+        default=DEFAULT_ENHANCE_MODE,
+        help="contrast enhancement channel: 'blue' uses the BGR Blue channel "
+        "(absorbs orange/yellow polyimide), 'lab' equalises the L channel and "
+        "keeps the yellow colour, 'bstar' uses the Lab b* axis (ink vs. yellow "
+        "substrate) inverted, 'counter' is b* non-inverted plus a median filter "
+        "(dark grey ink on bright background), 'counterinv' the same inverted, "
+        "'astar' and 'sat' are alternatives for non-neutral ink "
+        f"(default: {DEFAULT_ENHANCE_MODE})",
+    )
+    parser.add_argument(
+        "--clip-limit",
+        type=float,
+        default=DEFAULT_CLIP_LIMIT,
+        help=f"CLAHE clip limit (default: {DEFAULT_CLIP_LIMIT})",
+    )
+    parser.add_argument(
+        "--no-crop-bands",
+        action="store_true",
+        help="disable automatic vertical cropping of horizontal text bands",
+    )
     parser.add_argument(
         "--no-enhance", action="store_true", help="skip the contrast enhancement step"
     )
@@ -756,6 +1091,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RETRY_DELAY,
         help="base delay in seconds between retries, scaled per "
         f"attempt; 0 disables waiting (default: {DEFAULT_RETRY_DELAY})",
+    )
+    parser.add_argument(
+        "--num-ctx",
+        type=int,
+        default=DEFAULT_NUM_CTX,
+        help=f"model context window; too small truncates the answer (default: {DEFAULT_NUM_CTX})",
+    )
+    parser.add_argument(
+        "--num-predict",
+        type=int,
+        default=DEFAULT_NUM_PREDICT,
+        help=f"max tokens to generate (default: {DEFAULT_NUM_PREDICT})",
     )
     parser.add_argument(
         "--force", action="store_true", help="re-run images that are already in the progress log"
@@ -787,16 +1134,22 @@ def main(argv: list[str] | None = None) -> int:
                 host=args.host,
                 valid_prefixes=valid_prefixes,
                 enhance=not args.no_enhance,
+                enhance_mode=args.enhance_mode,
+                clip_limit=args.clip_limit,
+                crop_bands=not args.no_crop_bands,
                 force=args.force,
                 limit=args.limit,
                 retries=args.retries,
                 retry_delay=args.retry_delay,
+                num_ctx=args.num_ctx,
+                num_predict=args.num_predict,
             )
         build_reports(
             progress_path,
             out_dir=args.out,
             valid_prefixes=valid_prefixes,
             outlier_window=args.outlier_window,
+            prefix_bounds=load_prefix_bounds(args.prefix_histogram),
         )
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)

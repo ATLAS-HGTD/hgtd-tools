@@ -22,6 +22,7 @@ from pathlib import Path
 from .scan_ft_sn_ollama import (
     VALID_PREFIXES,
     clean_counter,
+    match_prefix,
     safe_dirname,
     split_readout,
 )
@@ -149,8 +150,8 @@ def review(
 
     log(
         f"Found {len(flagged)} rows to review.\n"
-        "Controls: [ENTER] confirm AI read-out, type corrected serial, "
-        "'d' delete row, 's' skip.\n"
+        "Controls: [ENTER] confirm AI read-out, type the three counter digits "
+        "(e.g. 004) or a full serial, 'd' delete row, 's' skip.\n"
     )
 
     rows_to_drop: list[int] = []
@@ -185,7 +186,9 @@ def review(
                 )
 
         try:
-            answer = prompt("Confirm [Enter] / Correct serial / Delete [d] / Skip [s]: ")
+            answer = prompt(
+                "Confirm [Enter] / Counter (e.g. 004) / Serial / Delete [d] / Skip [s]: "
+            )
         except (EOFError, KeyboardInterrupt):
             log("\nStopped early; changes so far are kept.")
             break
@@ -196,18 +199,22 @@ def review(
         elif answer == "S":
             continue
         elif answer:
-            # accept a bare counter ("007") when the row's prefix is already known
-            if answer.isdigit() and 1 <= len(answer) <= 3:
-                answer = f"{str(row['prefix'] or '')}{answer.zfill(3)}"
-            fixed_prefix, prefix_status, fixed_counter, counter_ok = split_readout(
-                answer[:11], answer[11:]
-            )
-            if len(answer) != 14:
-                log(f"  warning: {answer!r} is {len(answer)} characters, expected 14")
+            # the usual case: the human only types the three counter digits
+            fixed_counter, counter_ok = clean_counter(answer) if len(answer) <= 3 else ("", False)
+            if len(answer) <= 3 and counter_ok:
+                # prefix is taken from the AI read-out, else from the folder hint
+                prefix_hint = str(row.get("prefix") or "") or str(row.get("subdir_prefix") or "")
+                fixed_prefix, prefix_status = match_prefix(prefix_hint, VALID_PREFIXES)
+            else:
+                fixed_prefix, prefix_status, fixed_counter, counter_ok, _ = split_readout(
+                    answer[:11], answer[11:]
+                )
+                if len(answer) != 14:
+                    log(f"  warning: {answer!r} is {len(answer)} characters, expected 14")
             df.at[idx, "full_serial"] = (
                 f"{fixed_prefix}{fixed_counter}"
                 if fixed_prefix in VALID_PREFIXES and counter_ok
-                else answer
+                else ""
             )
             df.at[idx, "prefix"] = fixed_prefix
             df.at[idx, "counter"] = fixed_counter
