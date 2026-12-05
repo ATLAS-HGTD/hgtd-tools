@@ -220,6 +220,17 @@ class LoginDialog(customtkinter.CTkToplevel):
         self.destroy()
 
 
+# Placeholders shown in the user combobox. NO_USER doubles as the value of
+# self.user while nobody is logged in - self.user is *never* None, because
+# every ProdDB payload carries it as record_insertion_user.
+NO_USER = "None"
+NEW_USER_PLACEHOLDER = "new..."
+
+
+class _NotLoggedIn(RuntimeError):
+    """Raised instead of building a ProdDB payload without a real user."""
+
+
 class App(customtkinter.CTk):
     def _report_api_status(self, expected_prefix="200"):
         """Set self.api_status and progressbar color from self.last_responseText.
@@ -268,7 +279,7 @@ class App(customtkinter.CTk):
 
     def _logged_in(self):
         """True if a user is authenticated, else False. Configures label_info."""
-        if self.user == "None" or self.user == "new...":
+        if not self._user_is_valid():
             err_text = (
                 "Please login with your CERN account, because this operation requires a user name."
             )
@@ -276,6 +287,33 @@ class App(customtkinter.CTk):
             return False
         self.label_info.configure(text=" ")
         return True
+
+    def _user_is_valid(self):
+        """True only for a real, non-placeholder user name.
+
+        self.user must be a non-empty string that is neither NO_USER nor a
+        combobox placeholder. Anything else - including a genuine None,
+        which change_user_event used to assign - counts as "not logged in".
+        """
+        if not isinstance(self.user, str):
+            return False
+        return self.user.strip() not in ("", NO_USER, NEW_USER_PLACEHOLDER)
+
+    def _insertion_user(self):
+        """Return the user name to record in a ProdDB payload.
+
+        Every payload written to ProdDB carries a real CERN account name.
+        If this is ever reached without a valid login, the error is shown
+        and _NotLoggedIn is raised, so the request is not built - let alone
+        sent - with a null user.
+        """
+        if not self._user_is_valid():
+            self._show_error(
+                "No user is logged in, so nothing was written to ProdDB API.",
+                exception="",
+            )
+            raise _NotLoggedIn("no user logged in")
+        return self.user
 
     def _check_version_against_upstream(self):
         """Compare local __version__ to upstream, warn if outdated.
@@ -1688,8 +1726,9 @@ class App(customtkinter.CTk):
         # First startup of program: default values
         self.api_status = 1
         self.last_responseText = ""
-        self.user = "None"
-        self.users = ["None", "new..."]
+        # always a string: NO_USER before login, the CERN account after
+        self.user = NO_USER
+        self.users = [NO_USER, NEW_USER_PLACEHOLDER]
 
         print("=" * 80)
         print("Welcome to hgtd-tools!")
@@ -1731,9 +1770,16 @@ class App(customtkinter.CTk):
     def authenticate_return_function(self, result, response):
         """Finalize login attempt, update UI"""
         self.last_responseText = response
-        if not self._report_api_status(expected_prefix="20"):
+        if (
+            not self._report_api_status(expected_prefix="20")
+            or not isinstance(result, str)
+            or not result.strip()
+            or result in (NO_USER, NEW_USER_PLACEHOLDER)
+        ):
             self._show_error("New user could not be authenticated.")
-            self.optionmenu_user.set("None")
+            # do not keep a previous identity alive after a failed login
+            self.user = NO_USER
+            self.optionmenu_user.set(NO_USER)
             return
 
         self.label_info.configure(text=" ")
@@ -1756,17 +1802,18 @@ class App(customtkinter.CTk):
 
     def change_user_event(self, selected_user: str):
         """Handle selection of user name, including new authentication."""
-        if selected_user == "None":
-            self.user = None
-        elif selected_user == "new...":
-            # authenticate as user
+        if selected_user == NO_USER:
+            self.user = NO_USER
+        elif selected_user == NEW_USER_PLACEHOLDER:
+            # Drop the previous identity *before* opening the dialog: the
+            # dialog is asynchronous, so anything else would let a failed
+            # or abandoned login write records under the old user.
+            self.user = NO_USER
             try:
                 self.authenticate_user()
             except _REQUEST_EXCEPTIONS as e:
                 self.last_responseText = str(e)
-            if not self._report_api_status(expected_prefix="200"):
-                self._show_error("New user could not be authenticated.")
-                return
+                self._show_error("Login window could not be opened.")
         else:
             self.user = selected_user
 
@@ -1788,7 +1835,7 @@ class App(customtkinter.CTk):
             "is_record_deleted": "F",
             "part": chi_partID,
             "part_parent": par_partID,
-            "record_insertion_user": self.user,
+            "record_insertion_user": self._insertion_user(),
         }
         occupied = False
         overwrite_confirmed = False
@@ -1867,12 +1914,14 @@ class App(customtkinter.CTk):
             the only safe assumption is that a HY on the opposite side does not
             interfere with our attach).
         """
+        if not self._logged_in():
+            return
         part_tree = {
             "position": position,
             "is_record_deleted": "F",
             "part": chi_partID,
             "part_parent": par_partID,
-            "record_insertion_user": self.user,
+            "record_insertion_user": self._insertion_user(),
         }
         occupied = False
         overwrite_confirmed = False
@@ -2006,7 +2055,7 @@ class App(customtkinter.CTk):
             "is_record_deleted": "F",
             "part": chi_partID,
             "part_parent": par_partID,
-            "record_insertion_user": self.user,
+            "record_insertion_user": self._insertion_user(),
         }
         occupied_slot = False
         overwrite_confirmed = False
@@ -2073,7 +2122,7 @@ class App(customtkinter.CTk):
                             "is_record_deleted": "F",
                             "part": chi_partID,
                             "part_parent": parentMod_for_FT_partID,
-                            "record_insertion_user": self.user,
+                            "record_insertion_user": self._insertion_user(),
                         }
                         self.last_responseText = api.post_information(
                             "/partstreelist", part_tree, dryrun=False
@@ -2089,7 +2138,7 @@ class App(customtkinter.CTk):
                                     "is_record_deleted": "F",
                                     "part": chi_partID,
                                     "part_parent": du_rel["part_parent"]["part_id"],
-                                    "record_insertion_user": self.user,
+                                    "record_insertion_user": self._insertion_user(),
                                 }
                                 self.last_responseText = api.post_information(
                                     "/partstreelist", part_tree, dryrun=False
@@ -2114,7 +2163,7 @@ class App(customtkinter.CTk):
                                             "is_record_deleted": "F",
                                             "part": chi_partID,
                                             "part_parent": peb_rel["part"]["part_id"],
-                                            "record_insertion_user": self.user,
+                                            "record_insertion_user": self._insertion_user(),
                                         }
                                         self.last_responseText = api.post_information(
                                             "/partstreelist",
@@ -2165,7 +2214,7 @@ class App(customtkinter.CTk):
             "is_record_deleted": "F",
             "part": chi_partID,
             "part_parent": par_partID,
-            "record_insertion_user": self.user,
+            "record_insertion_user": self._insertion_user(),
         }
         allowed_VLQ = False
         occupied_VLQ = False
@@ -3169,7 +3218,7 @@ class App(customtkinter.CTk):
                             "is_record_deleted": "F",
                             "part": entry["part"]["part_id"],
                             "part_parent": sl["part_id"],
-                            "record_insertion_user": self.user,
+                            "record_insertion_user": self._insertion_user(),
                         }
                         try:
                             self.last_responseText = api.post_information(
