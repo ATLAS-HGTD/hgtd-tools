@@ -2296,7 +2296,12 @@ PART_ENDPOINT = "/part/{part_id}/"
 CSV_KINDS_OF_PART = ("Module",)
 
 PART_CSV_REQUIRED_COLUMNS = ("name_label",)
+# Optional columns whose absence is only worth a warning.
+# batch_number is deliberately NOT listed: a parts CSV without it is fine
+# for SN_reservation and bulk_module_assembly, which do not need it.
 PART_CSV_OPTIONAL_COLUMNS = ("version", "comment")
+# Read when present, silently ignored when absent.
+PART_CSV_SILENT_COLUMNS = ("batch_number",)
 PART_CSV_SN_COLUMNS = ("module_sn", "sn")
 
 
@@ -2371,7 +2376,7 @@ def read_parts_csv(path):
         sn,name_label[,version][,comment]          -> KoP unknown, ask the user
 
     Returns a list of dicts with keys sn, kind_of_part, name_label, version,
-    comment, line. `kind_of_part` is "Module" for a module_sn header and None
+    comment, batch_number, line. `kind_of_part` is "Module" for a module_sn header and None
     for a generic sn header (the CLI then asks, or applies --kind).
     Missing optional columns default to "". Rows with an empty SN are skipped.
 
@@ -2434,6 +2439,7 @@ def read_parts_csv(path):
                     "name_label": row["name_label"],
                     "version": row.get("version", ""),
                     "comment": row.get("comment", ""),
+                    "batch_number": row.get("batch_number", ""),
                     "line": lineno,
                 }
             )
@@ -2470,13 +2476,19 @@ def build_part_payload(
     username,
     site,
     kind_of_part="Module",
+    batch_number=None,
 ):
     """POST body for a new part, with location/manufacturer/KoP resolved to IDs.
 
     `username` is stored as record_insertion_user; it comes from the CLI (-u),
     never from the CSV.
+
+    `batch_number` is optional and only sent when not None, so callers that do
+    not care about it (SN_reservation, bulk_module_assembly) keep producing the
+    exact payload they produced before. It must be the last parameter: both of
+    those scripts pass the first six arguments positionally.
     """
-    return {
+    payload = {
         "barcode": "",
         "serial_number": serial_number,
         "is_record_deleted": "F",
@@ -2488,6 +2500,9 @@ def build_part_payload(
         "manufacturer": str(data.relevant_manufacturer_IDs_by_shortname[site]),
         "record_insertion_user": username,
     }
+    if batch_number is not None:
+        payload["batch_number"] = str(batch_number)
+    return payload
 
 
 def _fk_id(part, field, key):
@@ -2522,7 +2537,13 @@ def _kop_id(part, kind_of_part=None):
 
 
 def build_part_update_payload(
-    part, name_label=None, version=None, comment=None, kind_of_part=None, user=None
+    part,
+    name_label=None,
+    version=None,
+    comment=None,
+    kind_of_part=None,
+    user=None,
+    batch_number=None,
 ):
     """PUT body for an existing part.
 
@@ -2555,6 +2576,8 @@ def build_part_update_payload(
         payload["version"] = version
     if comment is not None:
         payload["comment_description"] = comment
+    if batch_number is not None:
+        payload["batch_number"] = str(batch_number)
     return payload
 
 
@@ -2567,6 +2590,7 @@ def update_part(
     user=None,
     dryrun=False,
     access_token=None,
+    batch_number=None,
 ):
     """PUT name_label / version / comment_description onto an existing part.
 
@@ -2584,6 +2608,7 @@ def update_part(
         comment=comment,
         kind_of_part=kind_of_part,
         user=user,
+        batch_number=batch_number,
     )
     return api.put_information(
         PART_ENDPOINT.format(part_id=_part_id(part)),
@@ -2602,6 +2627,7 @@ def update_part_by_SN(
     user=None,
     dryrun=False,
     access_token=None,
+    batch_number=None,
 ):
     """`update_part` with the part looked up by SN (raises if unknown/ambiguous)."""
     part_id = resolve_part_id_by_sn(serial_number, kind_of_part)
@@ -2615,6 +2641,7 @@ def update_part_by_SN(
         user=user,
         dryrun=dryrun,
         access_token=access_token,
+        batch_number=batch_number,
     )
 
 

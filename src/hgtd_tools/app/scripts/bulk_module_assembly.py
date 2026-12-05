@@ -175,7 +175,8 @@ def load_module_rows(header: list[str], csv_rows: list[dict]) -> list[dict]:
     """Read a one-row-per-Module CSV without expanding it yet.
 
     Returns a list of Module rows:
-        {module_sn, name_label, version, comment, children, line, sn_reserved}
+        {module_sn, name_label, version, comment, batch_number, children, line,
+         sn_reserved}
     where `children` is a list of (kind, position, child_sn) and `module_sn`
     may be "" — meaning "reserve a serial number for this row" (done later by
     reserve_module_sns, which needs DB access and the CLI's --prod/--batch).
@@ -201,6 +202,8 @@ def load_module_rows(header: list[str], csv_rows: list[dict]) -> list[dict]:
         name_label = row.get("name_label", "")
         version = row.get("version", "")
         comment = row.get("comment", "")
+        # optional: a CSV without a batch_number column is fine
+        batch_number = row.get("batch_number", "")
 
         children = []
         for column in child_columns:
@@ -226,6 +229,7 @@ def load_module_rows(header: list[str], csv_rows: list[dict]) -> list[dict]:
                 "name_label": name_label,
                 "version": version,
                 "comment": comment,
+                "batch_number": batch_number,
                 "children": children,
                 "line": lineno,
                 "sn_reserved": False,
@@ -568,6 +572,8 @@ def sync_modules(
         name_label = detail["name_label"] or None
         version = detail["version"] or None
         comment = detail["comment"] or None
+        # optional column: "" means "leave whatever the DB has"
+        batch_number = detail.get("batch_number") or None
         existing = by_sn.get(sn)
 
         # ---- not in the DB: create -----------------------------------
@@ -590,6 +596,7 @@ def sync_modules(
                 username,
                 site,
                 kind_of_part="Module",
+                batch_number=batch_number,
             )
             if verbose:
                 tag = "new module (reserved SN)" if detail.get("sn_reserved") else "new module"
@@ -614,6 +621,7 @@ def sync_modules(
             "name_label": name_label,
             "version": version,
             "comment_description": comment,
+            "batch_number": batch_number,
         }
         diff = {
             field: value
@@ -635,6 +643,7 @@ def sync_modules(
             user=username,
             dryrun=dryrun,
             access_token=access_token,
+            batch_number=batch_number,
         )
         summary["updated"].append(sn)
 

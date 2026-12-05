@@ -48,6 +48,7 @@ def set_client_secret_source(path):
     user passes --local-folder on the CLI."""
     global _client_secret_source_override
     _client_secret_source_override = Path(path).expanduser().resolve() if path else None
+    clear_client_secret_cache()
 
 
 def set_local_folder(path):
@@ -87,30 +88,62 @@ def _candidate_config_api_paths():
     return candidates
 
 
+_client_secret_cache = {"path": None, "value": None}
+
+
+def clear_client_secret_cache():
+    """Forget the cached client secret, e.g. after the user edits config_api."""
+    _client_secret_cache["path"] = None
+    _client_secret_cache["value"] = None
+
+
+def _read_client_secret(candidate):
+    """Read the secret from one candidate file. Raises RuntimeError with a
+    helpful message if the file exists but is unusable."""
+    try:
+        with open(candidate) as secret_file:
+            content = secret_file.readline().strip()
+    except OSError as e:
+        raise RuntimeError(
+            f"Found `config_api` at {candidate} but could not read it "
+            f"({e}). Please check the file permissions."
+        )
+    if not content:
+        raise RuntimeError(
+            f"The file {candidate} exists but is empty. It should "
+            f"contain the client secret on its first line."
+        )
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    raise RuntimeError(
+        f"The file {candidate} contains no non-empty lines. It "
+        f"should contain the client secret on its first line."
+    )
+
+
 def _load_client_secret():
+    """Return the API client secret, reading config_api only once per process.
+
+    The file does not change while a command runs, but it used to be read
+    from disk on every single API call (and thus twice per operation, once
+    for the token request). The secret is cached together with the path it
+    came from, so a changed --local-folder or a cleared cache triggers a
+    re-read.
+    """
     for candidate in _candidate_config_api_paths():
         if candidate.is_file():
-            try:
-                with open(candidate) as secret_file:
-                    content = secret_file.readline().strip()
-            except OSError as e:
-                raise RuntimeError(
-                    f"Found `config_api` at {candidate} but could not read it "
-                    f"({e}). Please check the file permissions."
-                )
-            if not content:
-                raise RuntimeError(
-                    f"The file {candidate} exists but is empty. It should "
-                    f"contain the client secret on its first line."
-                )
-            for line in content.splitlines():
-                stripped = line.strip()
-                if stripped:
-                    return stripped
-            raise RuntimeError(
-                f"The file {candidate} contains no non-empty lines. It "
-                f"should contain the client secret on its first line."
-            )
+            resolved = candidate.resolve()
+            if (
+                _client_secret_cache["value"] is not None
+                and _client_secret_cache["path"] == resolved
+            ):
+                return _client_secret_cache["value"]
+            secret = _read_client_secret(candidate)
+            _client_secret_cache["path"] = resolved
+            _client_secret_cache["value"] = secret
+            return secret
 
     searched = "\n".join(f"      {p}" for p in _candidate_config_api_paths())
     raise RuntimeError(
@@ -359,12 +392,10 @@ def user_auth_cli(username, local_folder):
 def fetch_information(endpoint, authorized=True, debug=False, existing_token=None):
     # https://stackoverflow.com/a/47007419
     try:
-        access_token = get_access_token() if existing_token is None else existing_token
-        authorization = "Bearer " + access_token
-        headers = {
-            "Authorization": authorization,
-            "content-type": "application/json",
-        }
+        headers = {"content-type": "application/json"}
+        if authorized:
+            access_token = get_access_token() if existing_token is None else existing_token
+            headers["Authorization"] = "Bearer " + access_token
         request = requests.get(protectedApiUrlPrefix + endpoint, timeout=600, headers=headers)
         request.raise_for_status()
         if debug:
@@ -406,32 +437,32 @@ def post_information(
         pprint(payload)
     if not dryrun:
         try:
-            access_token = get_access_token() if existing_token is None else existing_token
-            authorization = "Bearer " + access_token
             if content_type == "application/json":
-                headers = {
-                    "Authorization": authorization,
-                    "content-type": "application/json",
-                }
+                headers = {"content-type": "application/json"}
+            elif content_type == "multipart/form-data":
+                # we don't need to add , 'content-type': 'multipart/form-data' because it is used implicitly
+                headers = {}
+            else:
+                raise NotImplementedError("This content-type is not implemented.")
+            if authorized:
+                access_token = get_access_token() if existing_token is None else existing_token
+                headers["Authorization"] = "Bearer " + access_token
+            if content_type == "application/json":
                 response = requests.post(
                     protectedApiUrlPrefix + endpoint,
                     data=json.dumps(payload),
                     headers=headers,
                 )
             elif content_type == "multipart/form-data":
-                # we don't need to add , 'content-type': 'multipart/form-data' because it is used implicitly
-                headers = {"Authorization": authorization}
                 response = requests.post(
                     protectedApiUrlPrefix + endpoint,
                     files=files_payload,
                     data=payload,
                     headers=headers,
                 )
-            else:
-                raise NotImplementedError("This content-type is not implemented.")
             response.raise_for_status()
             if debug:
-                print(">> PATCH response:", response.status_code, response.reason)
+                print(">> POST response:", response.status_code, response.reason)
             return f"{response.status_code}, {response.reason}"
         except requests.exceptions.HTTPError as errh:
             if debug:
@@ -472,28 +503,28 @@ def put_information(
         pprint(payload)
     if not dryrun:
         try:
-            access_token = get_access_token() if existing_token is None else existing_token
-            authorization = "Bearer " + access_token
             if content_type == "application/json":
-                headers = {
-                    "Authorization": authorization,
-                    "content-type": "application/json",
-                }
+                headers = {"content-type": "application/json"}
+            elif content_type == "multipart/form-data":
+                headers = {}
+            else:
+                raise NotImplementedError("This content-type is not implemented.")
+            if authorized:
+                access_token = get_access_token() if existing_token is None else existing_token
+                headers["Authorization"] = "Bearer " + access_token
+            if content_type == "application/json":
                 response = requests.put(
                     protectedApiUrlPrefix + endpoint,
                     data=json.dumps(payload),
                     headers=headers,
                 )
             elif content_type == "multipart/form-data":
-                headers = {"Authorization": authorization}
                 response = requests.put(
                     protectedApiUrlPrefix + endpoint,
                     files=files_payload or {},
                     data=payload,
                     headers=headers,
                 )
-            else:
-                raise NotImplementedError("This content-type is not implemented.")
             response.raise_for_status()
             if debug:
                 print(">> PUT response:", response.status_code, response.reason)
@@ -526,12 +557,10 @@ def put_information(
 def delete_information(endpoint, authorized=True, debug=False, dryrun=False, existing_token=None):
     if not dryrun:
         try:
-            access_token = get_access_token() if existing_token is None else existing_token
-            authorization = "Bearer " + access_token
-            headers = {
-                "Authorization": authorization,
-                "content-type": "application/json",
-            }
+            headers = {"content-type": "application/json"}
+            if authorized:
+                access_token = get_access_token() if existing_token is None else existing_token
+                headers["Authorization"] = "Bearer " + access_token
             response = requests.delete(protectedApiUrlPrefix + endpoint, headers=headers)
             response.raise_for_status()
             if debug:

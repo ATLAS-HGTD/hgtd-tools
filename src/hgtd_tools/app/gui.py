@@ -2036,13 +2036,27 @@ class App(customtkinter.CTk):
                             "overwrite it with your selected FT:"
                         ),
                     )
-                    if overwrite_confirmed:
-                        # DELETION OF PREVIOUS STUFF
-                        # delete Slot -> FT relation for the FT that already occupies that Slot
-                        # the deletion of slot relations will be done as part of parent deletion
-                        # but not only that, we need to delete the already occupying FTs' parents (all of them, Slot, DU, PEB, MO)
-                        for occ_pid in matching_partIDs:
-                            self.last_responseText = util.delete_parents(occ_pid)
+                    if not overwrite_confirmed:
+                        # user cancelled or typed something else: leave the DB untouched
+                        info_text = (
+                            f"You can not connect this FT to the selected slot.\n"
+                            f"Slot {par} is still occupied by {FT_already_occupying_target_position}.\n"
+                            "No changes were made to the database."
+                        )
+                        self._show_warning(info_text)
+                        return
+                    # DELETION OF PREVIOUS STUFF
+                    # delete Slot -> FT relation for the FT that already occupies that Slot
+                    # the deletion of slot relations will be done as part of parent deletion
+                    # but not only that, we need to delete the already occupying FTs' parents (all of them, Slot, DU, PEB, MO)
+                    for occ_pid in matching_partIDs:
+                        self.last_responseText = util.delete_parents(occ_pid)
+                        if not self._report_api_status(expected_prefix="20"):
+                            self._show_error(
+                                "The FT already occupying this slot could not be disconnected "
+                                "from it with ProdDB API."
+                            )
+                            return
 
                 # POSTING NEW STUFF
                 # connect new FT there by creating a new Slot -> FT relation
@@ -3125,7 +3139,7 @@ class App(customtkinter.CTk):
                 )
             except _REQUEST_EXCEPTIONS as e:
                 self.last_responseText = str(e)
-            if not self._report_api_status(expected_prefix="20"):  # GET *and* POST tolerant
+            if not self._report_api_status(expected_prefix="20"):
                 self._show_error("Parents could not be loaded from ProdDB API.")
                 return
             for r in parents_of_child_module:
