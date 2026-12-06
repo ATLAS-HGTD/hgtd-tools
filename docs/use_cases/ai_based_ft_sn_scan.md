@@ -1,4 +1,4 @@
-# HGTD-AI-tools for image recognition (flex tail serial numbers)
+# HGTD-AI-tools for image recognition (flex tail serial numbers) -- EXPERIMENTAL
 
 ## Local setup
 

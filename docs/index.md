@@ -287,9 +287,9 @@ If you walked through the [install](getting_started/install.md) guide and you ac
 
     Filters compose with AND and cover location, manufacturer, SN substrings, SN characters 10–11, version strings, name labels, comment substrings and whether a part has parents/children of a given kind. `--version-includes-any` and `--comment-includes-any` are repeatable for alternatives containing spaces, but they differ in case sensitivity: version matching is case-sensitive, comment matching is not. `--group-by manufacturer` or `location` adds a per-site breakdown, `--list` appends the serial numbers of one category, and `--format {text,md,csv,json}` controls the output. Use `--dev N` to try a query on a few parts before running it on the full set.
 
-??? tip "Use the `scan-ft-sn` script to recognize flex tail serial numbers from pictures and double-check them with `review-ft-sn`"
+??? tip "(EXPERIMENTAL:) Use the `scan-ft-sn` script to recognize flex tail serial numbers from pictures and double-check them with `review-ft-sn`"
 
-     To process pictures of flex tails carrying 14-digit serial numbers into machine-readable files for later DB bulk upload, read [AI-based FT SN scan](use_cases/ai_based_ft_sn_scan.md). The local setup goes through ollama with a model suitable for image recognition and stores outputs to easily generate the needed information per part.
+    To process pictures of flex tails carrying 14-digit serial numbers into machine-readable files for later DB bulk upload, read [AI-based FT SN scan](use_cases/ai_based_ft_sn_scan.md). The local setup goes through ollama with a model suitable for image recognition and stores outputs to easily generate the needed information per part.
 
 
     ```shell

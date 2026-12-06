@@ -153,7 +153,7 @@ contains the actual user input and buttons to perform the parts tree operations.
 
     **:construction: Work-in-progress functionality**
 
-    - Selection and matching of hybrids (according to certain clusters that have similar values for observables related to (sensor) VBD etc.) from dropdown menu. See [this issue](https://gitlab.cern.ch/anstein/hgtd-tools/-/issues/11){target="_blank"} to learn more.
+    None at the moment.
 
 ??? info "Module Loading"
 
