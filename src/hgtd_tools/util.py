@@ -250,7 +250,7 @@ def select_parts(
         location_name = None
     if manu_name in (None, "", "All manufacturers"):
         manu_name = None
-    if sn_does_include == "":
+    if sn_does_include in (None, "", "All DU types", "All PEB types"):
         sn_does_include = None
 
     if location_shortname is not None:

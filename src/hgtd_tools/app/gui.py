@@ -232,7 +232,7 @@ class _NotLoggedIn(RuntimeError):
 
 
 class App(customtkinter.CTk):
-    def _report_api_status(self, expected_prefix="200"):
+    def _report_api_status(self, expected_prefix="20"):
         """Set self.api_status and progressbar color from self.last_responseText.
 
         Returns True if the response starts with expected_prefix (e.g. "200" or "20"),
@@ -250,7 +250,7 @@ class App(customtkinter.CTk):
         or the provided exception string. Always also prints to stdout for the log.
         """
         msg = self.last_responseText if exception is None else str(exception)
-        info_text = wrapped_text.fill(f"Error: {prefix}\n{msg}")
+        info_text = wrapped_text.fill(f"Error: {prefix}\n{msg}" if msg else f"Error: {prefix}")
         print(f">>> {info_text}")
         self.label_info.configure(text=info_text)
 
@@ -634,6 +634,7 @@ class App(customtkinter.CTk):
             setattr(self, attr, None)
 
         self.displayedDUtype = "None"
+        self.displayed_PEB_type = "None"
         self.ft_filter = ""
         self.combined_slot = ""
         self.partstree = None
@@ -1521,7 +1522,7 @@ class App(customtkinter.CTk):
         self.optionmenu_slot_vessel = customtkinter.CTkOptionMenu(
             self.frame_slot_sel,
             values=["Vessel: 1", "Vessel: 2", "Vessel: M", "Vessel: D"],
-            command=self.change_child_conn_event,
+            command=self.change_slot_selection_event,
             width=200,
         )
         self.optionmenu_slot_vessel.grid(row=0, column=0, padx=5, pady=10)
@@ -1530,7 +1531,7 @@ class App(customtkinter.CTk):
         self.optionmenu_slot_layer = customtkinter.CTkOptionMenu(
             self.frame_slot_sel,
             values=["Layer: 0", "Layer: 1", "Layer: 2", "Layer: 3"],
-            command=self.change_child_conn_event,
+            command=self.change_slot_selection_event,
             width=200,
         )
         self.optionmenu_slot_layer.grid(row=1, column=0, padx=5, pady=10)
@@ -1539,7 +1540,7 @@ class App(customtkinter.CTk):
         self.optionmenu_slot_quadrant = customtkinter.CTkOptionMenu(
             self.frame_slot_sel,
             values=["Quadrant: 0", "Quadrant: 1", "Quadrant: 2", "Quadrant: 3"],
-            command=self.change_child_conn_event,
+            command=self.change_slot_selection_event,
             width=200,
         )
         self.optionmenu_slot_quadrant.grid(row=2, column=0, padx=5, pady=10)
@@ -1839,6 +1840,7 @@ class App(customtkinter.CTk):
         }
         occupied = False
         overwrite_confirmed = False
+        parents_of_target_MF = []
         try:
             parents_of_target_MF, self.last_responseText = util.get_parents(
                 chi_partID, ofKind="Module"
@@ -2050,6 +2052,13 @@ class App(customtkinter.CTk):
                 par_partID = s["part_id"]
                 connects_to_PEB_type = s["PEB_type"]
                 break
+        else:
+            self._show_error(
+                f"Slot {par} was not found in the slot table. Nothing was written to ProdDB API.",
+                exception="",
+            )
+            return
+
         part_tree = {
             "position": "",
             "is_record_deleted": "F",
@@ -2159,7 +2168,7 @@ class App(customtkinter.CTk):
                                         # so we can connect the FT to this PEB
                                         found_PEB_for_FT = True
                                         part_tree = {
-                                            "position": du_rel["position"],
+                                            "position": peb_rel["position"],
                                             "is_record_deleted": "F",
                                             "part": chi_partID,
                                             "part_parent": peb_rel["part"]["part_id"],
@@ -2250,6 +2259,13 @@ class App(customtkinter.CTk):
                         else:  # elif attribute_Layer == '1' or attribute_Layer == '2':
                             allowed_type = "B"
                             not_allowed_type = "F"
+                        if self.displayedDUtype == "None":
+                            self._show_error(
+                                "The selected DU has no resolved type, so it cannot be "
+                                "placed in a layer. Nothing was written to ProdDB API.",
+                                exception="",
+                            )
+                            return
                         if self.displayedDUtype[0] == not_allowed_type:
                             info_text = f"You can not load this DU to this layer.\nLayer {attribute_Layer} only accepts {allowed_type} DUs, but you selected a {self.displayedDUtype[0]} DU!"
                             self._show_error(info_text, exception="")
@@ -2289,6 +2305,12 @@ class App(customtkinter.CTk):
                                         ),
                                         expected=pos,
                                     )
+                                    if not overwrite_confirmed:
+                                        self._show_warning(
+                                            f"DU {DU_already_occupying_target_position} stays at "
+                                            f"{pos}; nothing was written to ProdDB API."
+                                        )
+                                        return
                                     if overwrite_confirmed:
                                         # DELETION OF PREVIOUS STUFF
                                         # delete Det -> DU relation for the DUs that already occupy that VLQ
@@ -2354,6 +2376,13 @@ class App(customtkinter.CTk):
                             else:  # elif attribute_Layer == '1' or attribute_Layer == '2':
                                 allowed_types = data.B_PEBs
                                 not_allowed_type = "3F"
+                            if self.displayed_PEB_type == "None":
+                                self._show_error(
+                                    "The selected PEB has no resolved type, so it cannot be "
+                                    "placed in a layer. Nothing was written to ProdDB API.",
+                                    exception="",
+                                )
+                                return
                             if self.displayed_PEB_type == not_allowed_type:
                                 info_text = f"You can not load this PEB to this layer.\nLayer {attribute_Layer} only accepts {allowed_types} PEBs, but you selected a {self.displayed_PEB_type} PEB!"
                                 self._show_error(info_text, exception="")
@@ -2413,6 +2442,12 @@ class App(customtkinter.CTk):
                                                 part_tree,
                                                 dryrun=False,
                                             )
+                                        else:
+                                            self._show_warning(
+                                                f"PEB {PEB_already_occupying_target_position} stays at "
+                                                f"{pos}; nothing was written to ProdDB API."
+                                            )
+                                            return
                                     else:
                                         self.last_responseText = api.post_information(
                                             "/partstreelist", part_tree, dryrun=False
@@ -3075,6 +3110,11 @@ class App(customtkinter.CTk):
             self._run_with_progress(self.fetch_p_c, "Detector", "Detector Unit", "child_only")
         elif self.operation_mode == "Detector Assembly (CERN): PEB":
             self._run_with_progress(self.fetch_p_c, "Detector", "PEB", "child_only")
+
+    def change_slot_selection_event(self, _value):
+        """DA-FT: the slot menus only feed button_find_slot_event_click."""
+        self.combined_slot = ""
+        self.combobox_ft.set("- Select -")
 
     def combobox_child_manu_event(self, child_manu):
         """ML: Reload possible children given their manufacturer."""
@@ -3954,7 +3994,7 @@ class App(customtkinter.CTk):
                 chi_kwargs["manu_name"] = self.child_manu
             elif p == "Detector" and c == "Detector Unit" or p == "Detector" and c == "PEB":
                 chi_kwargs["sn_does_include"] = self.chi_type
-            if self.child_SN_filter:
+            if self.child_SN_filter:  # this overwrites type filter (takes precedence)
                 chi_kwargs["sn_does_include"] = self.child_SN_filter
             chi_kwargs["no_parents_ofKind"] = (
                 "all" if self.child_conn == "Not yet connected children" else None
