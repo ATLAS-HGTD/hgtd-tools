@@ -948,6 +948,63 @@ def load_partstree(onlyNonDeleted=True):
         raise e
 
 
+# this decodes the efuse of an ASIC to convert it into the ASIC SN
+def get_ASIC_SN_from_efuse(efuse):
+    """
+    Convert the 32-bit efuse of an ALTIROC-A into its ASIC SN (20WASVPEDDDCCC).
+
+    efuse = [v3][v2][v1][v0]
+      v3 = [error : bits 7-2][test site : bits 1-0]
+      v2 = production type
+      v1 = wafer ID bits 7-0
+      v0 = [wafer ID bit 8 : bit 7][chip ID : bits 6-0]
+    Ref: electronics meeting 23 Sept 2026, CDS 2910370 sec. 2.3
+
+    Returns (sn, "") if valid, (None, message) otherwise.
+    """
+
+    # 0. efuse must fit in 32 bits
+    if not (0 <= efuse <= 0xFFFFFFFF):
+        return None, f"efuse {hex(efuse)} does not fit in 32 bits (expected 0x0 to 0xFFFFFFFF)"
+
+    # 1. split the efuse into 4 registers (1 byte each)
+    # 0x01000871 -> (v3, v2, v1, v0) = (0x01, 0x00, 0x08, 0x71)
+    v0 = efuse & 0xFF
+    v1 = (efuse >> 8) & 0xFF
+    v2 = (efuse >> 16) & 0xFF
+    v3 = (efuse >> 24) & 0xFF
+
+    # 2. decode v3 -> error and test site code ; v1/v0 -> wafer, chip
+    institute = v3 & 0x03  # bits 1-0
+    error = v3 >> 2  # bits 7-2
+    chip = v0 & 0x7F  # 7 bits from the right
+    bit8 = (v0 >> 7) & 0x01  # v0 bit 7 = 9th bit of the wafer ID
+    wafer = v1 + bit8 * 256  # 9 bits: wafer can go above 255
+
+    # error is on 6 bits but must be a single digit in the SN
+    mini, maxi = data.ASIC_error_range
+    if not (mini <= error <= maxi):
+        return None, f"efuse 0x{efuse:08x}: probe error {error} invalid (expected {mini} to {maxi})"
+
+    # 3. codes -> letters with data.ASIC_test_site_by_code / data.ASIC_prod_by_code
+    if institute not in data.ASIC_test_site_by_code:
+        allowed = ", ".join(f"{k}={v}" for k, v in data.ASIC_test_site_by_code.items())
+        return None, f"efuse 0x{efuse:08x}: unknown test site code {institute} (expected {allowed})"
+    V = data.ASIC_test_site_by_code[institute]
+
+    if v2 not in data.ASIC_prod_by_code:
+        allowed = ", ".join(f"{k}={v}" for k, v in data.ASIC_prod_by_code.items())
+        return None, f"efuse 0x{efuse:08x}: unknown production code {v2} (expected {allowed})"
+    P = data.ASIC_prod_by_code[v2]
+
+    # 4. build the SN, then let check_SN_valid check the ranges (E, wafer, chip)
+    sn = f"20WAS{V}{P}{error}{wafer:03d}{chip:03d}"  # :03d pads with zeros (8 -> 008)
+    valid, message = check_SN_valid(sn)
+    if not valid:
+        return None, f"efuse 0x{efuse:08x} -> {sn}: {message}"
+    return sn, ""
+
+
 # this checks if a SN is valid, i.e. fulfills the ATLAS convention
 def check_SN_valid(snIn, debug=False):
     messageOut = "Invalid Serial Number"
@@ -1260,26 +1317,61 @@ def check_SN_valid(snIn, debug=False):
             elif snIn[3] == "A" and snIn[4] == "S":
                 messageOut = "Attempting to decode ASIC SN"
                 try:
+                    # V : probe test site (must be one of the letters of data.ASIC_test_site_by_code)
                     tests = snIn[5]
+                    allowed = "/".join(data.ASIC_test_site_by_code.values())
+                    if tests not in data.ASIC_test_site_by_code.values():
+                        return False, f"Unknown ASIC test site '{tests}' (expected {allowed})"
                     if tests == "H":
                         testsExplainer = "IHEP"
                     elif tests == "J":
                         testsExplainer = "IJCLab"
-                    else:
-                        testsExplainer = "Unknown Assembly site attribute!"
-                        return False, testsExplainer
+
+                    # P : production (must be one of the letters of data.ASIC_prod_by_code)
                     prod = snIn[6]
-                    if prod in ("M"):
-                        prodExplainer = "Main production"
-                    elif prod == "P":
+                    allowed = "/".join(data.ASIC_prod_by_code.values())
+                    if prod not in data.ASIC_prod_by_code.values():
+                        return False, f"Unknown ASIC production '{prod}' (expected {allowed})"
+                    if prod == "P":
                         prodExplainer = "Pre-production"
-                    else:
-                        prodExplainer = "Unknown Production attribute!"
-                        return False, prodExplainer
-                    waferID = "".join(snIn[7:14])
-                    waferNr = "".join(snIn[7:11])
-                    chipID = "".join(snIn[11:14])
-                    propertiesOut = f"Test site: {tests} ({testsExplainer}), Production: {prod} ({prodExplainer}), Wafer_ID: {waferID}, Wafer_Nr: {waferNr}, Chip_ID: {chipID}"
+                    elif prod == "M":
+                        prodExplainer = "Main production"
+                    elif prod == "E":
+                        prodExplainer = "Extra production"
+                    elif prod == "R":
+                        prodExplainer = "Replacement production"
+
+                    # E : probe error, one digit in data.ASIC_error_range
+                    error = snIn[7]
+                    mini, maxi = data.ASIC_error_range
+                    if not error.isdigit() or not (mini <= int(error) <= maxi):
+                        return (
+                            False,
+                            f"ASIC probe error '{error}' invalid (expected {mini} to {maxi})",
+                        )
+
+                    # DDD : wafer, in the range of its production (fallback: data.ASIC_wafer_range)
+                    waferNr = snIn[8:11]
+                    mini, maxi = data.ASIC_wafer_range_by_prod.get(prod, data.ASIC_wafer_range)
+                    if not waferNr.isdigit() or not (mini <= int(waferNr) <= maxi):
+                        return False, (
+                            f"ASIC wafer '{waferNr}' out of range for production {prod} "
+                            f"(expected {mini:03d} to {maxi:03d})"
+                        )
+
+                    # CCC : chip, in data.ASIC_chip_range
+                    chipID = snIn[11:14]
+                    mini, maxi = data.ASIC_chip_range
+                    if not chipID.isdigit() or not (mini <= int(chipID) <= maxi):
+                        return False, (
+                            f"ASIC chip '{chipID}' out of range (expected {mini:03d} to {maxi:03d})"
+                        )
+
+                    propertiesOut = (
+                        f"Test site: {tests} ({testsExplainer}), "
+                        f"Production: {prod} ({prodExplainer}), Probe error: {error}, "
+                        f"Wafer_Nr: {waferNr}, Chip_ID: {chipID}"
+                    )
                     if debug:
                         print(propertiesOut)
                     if lengthMessageOut == "":
@@ -1288,7 +1380,7 @@ def check_SN_valid(snIn, debug=False):
                         messageOut = ""
                 except Exception:
                     messageOut = (
-                        "Failed to decode ASIC SN, check if you used this pattern: 20WASVPDDDDCCC"
+                        "Failed to decode ASIC SN, check if you used this pattern: 20WASVPEDDDCCC"
                     )
                     return False, messageOut
             elif snIn[3] == "M" and snIn[4] == "F":

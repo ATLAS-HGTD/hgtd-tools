@@ -132,6 +132,33 @@ wafer_design_by_manu_char = {
     "0": "IHEP",
     "1": "USTC",
 }
+
+### ASIC SN : 20WAS<V><P><E><DDD><CCC> (electronics meeting 23sept26, CDS 2910370)
+### efuse codes --> SN characters
+ASIC_test_site_by_code = {
+    0: "J",  # IJCLab
+    1: "H",  # IHEP
+}
+
+ASIC_prod_by_code = {
+    0: "P",  # preprod
+    1: "M",  # main prod
+    2: "E",  # extra prod
+    3: "R",  # replacement prod
+}
+
+
+### valid intervals (inclusive)
+ASIC_error_range = (0, 9)
+ASIC_chip_range = (1, 124)
+ASIC_wafer_range = (1, 511)  # 9 bits; used when the prod has no defined range
+ASIC_wafer_range_by_prod = {
+    "P": (1, 224),
+    "M": (1, 224),  # "M = Main production (wafer ID = 1 to 224)"
+    "E": (225, 274),  # "E = Extra production (wafer ID = 225 to 274)"
+    "R": (275, 349),  # "R = Replacement production (wafer ID = 275 to 349)"
+}
+
 ### The design axis used for grouping (order matters: it defines report order)
 SENSOR_DESIGNS = ("IHEP", "USTC")
 ## items for monitoring
