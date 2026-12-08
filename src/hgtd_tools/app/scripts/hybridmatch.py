@@ -464,7 +464,7 @@ def get_decision_scores_only_Sensor_VBD_closest(p):
         return False, [
             part_id,
             part_SN,
-            f"Relation to Sensor is valid, but problem with Sensor: {rel_val_reason}",
+            f"Relation to Sensor is valid, but problem with Sensor-Wafer: {rel_val_reason}",
         ]
 
     parent_W_part_SN = parents_W[0]["part_parent"]["serial_number"]

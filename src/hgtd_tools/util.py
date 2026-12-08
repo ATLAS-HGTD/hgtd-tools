@@ -1964,15 +1964,15 @@ def get_ivs_for_all_pads_of_sensor(sensor_SN):
         if pad_loc in list(range(1, 256)):
             if str(curve["GUARD_RING"]) == "" and str(curve["IV_GUARD_RING"]) == "":
                 if pad_loc not in ivs_per_pad:
-                    ivs_per_pad[pad_loc] = curve["IV_PAD"]
+                    ivs_per_pad[pad_loc] = curve
                 else:
-                    if ivs_per_pad[pad_loc]["RUN_END_TIMESTAMP"] < curve[pad_loc][
+                    if ivs_per_pad[pad_loc]["RUN_END_TIMESTAMP"] < curve[
                         "RUN_END_TIMESTAMP"
-                    ] or int(ivs_per_pad[pad_loc]["RUN_NUMBER"]) < int(
-                        curve[pad_loc]["RUN_NUMBER"]
-                    ):
+                    ] or int(ivs_per_pad[pad_loc]["RUN_NUMBER"]) < int(curve["RUN_NUMBER"]):
                         # current curve is newer than previously stored one
-                        ivs_per_pad[pad_loc] = curve["IV_PAD"]
+                        ivs_per_pad[pad_loc] = curve
+    for pad_key in ivs_per_pad.keys():
+        ivs_per_pad[pad_key] = ivs_per_pad[pad_key]["IV_PAD"]
     return ivs_per_pad, ""
 
 

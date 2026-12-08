@@ -23,6 +23,7 @@ app/*
 dist/*
 .venv*
 .vscode*
+.continue
 
 # ================================================================
 # Generated static webpage files (e.g. mkdocs, zensical)
@@ -69,6 +70,7 @@ output_invalid.txt
 validation*.md
 pairings*.md
 MOVED*
+*.log
 
 # ================================================================
 # Other files that should not be committed
