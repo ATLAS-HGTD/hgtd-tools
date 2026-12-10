@@ -57,6 +57,10 @@ Examples:
     clever-ship --csv all_FTs_SNs.csv --no-children --kind "Flex Tail" -u anstein \\
         --from mainz --to cern --company dhl --dry-run
 
+    # many roots, roots only: one table download, no per-part fetch
+    clever-ship --csv Mainz_FTs_by_car.csv --no-children --kind "Flex Tail" -u anstein \\
+        --from cern --to mainz --company astra --dry-run
+
     # actually POST it
     clever-ship 28833,28834 -u anstein --from ihep --to ijclab --company dhl \\
         --tracking-number trkDHL08193 --date 2026-11-07
@@ -304,7 +308,7 @@ def build_parser():
         "--company",
         required=True,
         metavar="COMPANY",
-        help="shipment company: company_id or name (dhl, ups)",
+        help="shipment company: company_id or name (dhl, ups, astra)",
     )
     ship.add_argument(
         "--tracking-number",
