@@ -873,6 +873,7 @@ module_flex_ohm_res = 11000
 SHIPMENT_COMPANIES = {
     1: "DHL",
     2: "UPS",
+    1010: "Astra",
 }
 
 # Statuses accepted by the ProdDB. Only "Received" has a side effect, and only
