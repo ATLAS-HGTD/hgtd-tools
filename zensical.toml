@@ -89,6 +89,7 @@ nav = [
         "development/procedure_new_release.md",
         "development/docker.md",
         "development/dev_help.md",
+        "development/debug_client_secret.md",
     ]}
 ]
 

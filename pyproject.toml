@@ -62,6 +62,8 @@ receive-shipment = "hgtd_tools.app.scripts.receive_shipment:main"
 # ai part
 scan-ft-sn = "hgtd_tools.app.ai.scan_ft_sn_ollama:main"
 review-ft-sn = "hgtd_tools.app.ai.review_ft_sn_flagged:main"
+# for debugging
+debug-client-secret = "hgtd_tools.app.scripts.client_secret_investigation:main"
 [project.entry-points."markdown.extensions"]
 zensical_git_dates = "hgtd_tools.zensical_git_dates.extension:GitDatesExtension"
 
