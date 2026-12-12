@@ -1,6 +1,7 @@
 import datetime
 import getpass
 import json
+import time
 from pathlib import Path
 from pprint import pprint
 
@@ -34,6 +35,23 @@ hgtd_tools_version_endpoint = (
 CONFIG_API_FILENAME = "config_api"
 SETTINGS_DIRNAME = ".hgtd_tools"
 LOCAL_INFO_DIRNAME = "local_info"
+# Encodings tried, in order, when reading config_api. utf-8-sig also handles
+# plain UTF-8, and silently drops a BOM if an editor added one.
+_SECRET_ENCODINGS = ("utf-8-sig", "utf-16")
+_UNSAFE_FILENAME_CHARS = '<>:"/\\|?*'
+
+
+def _token_filename(username):
+    """Map a CERN username to a filename that is legal on Windows.
+
+    A cern_upn is normally plain (jdoe@cern.ch), but '/' or ':' in it would
+    turn the token path into a subdirectory or raise OSError on Windows.
+    """
+    safe = "".join(
+        "_" if (c in _UNSAFE_FILENAME_CHARS or ord(c) < 32) else c for c in str(username)
+    ).strip(" .")
+    return safe or "_unknown_user"
+
 
 # Module-level override, set by cli/gui before any API call runs.
 _client_secret_source_override = None
@@ -88,6 +106,15 @@ def _candidate_config_api_paths():
     return candidates
 
 
+def find_client_secret_file():
+    """Return the path of the `config_api` that would be used, or None.
+    Intended for diagnostics and error messages."""
+    for candidate in _candidate_config_api_paths():
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 _client_secret_cache = {"path": None, "value": None}
 
 
@@ -99,21 +126,38 @@ def clear_client_secret_cache():
 
 def _read_client_secret(candidate):
     """Read the secret from one candidate file. Raises RuntimeError with a
-    helpful message if the file exists but is unusable."""
+    helpful message if the file exists but is unusable.
+
+    The file is read as bytes and decoded explicitly: on Windows, editors
+    such as Notepad or VS Code happily save "UTF-8 with BOM", and PowerShell
+    5.1 writes UTF-16LE. With a bare open() the former silently corrupts the
+    secret (a leading U+FEFF that str.strip() does not remove, so the server
+    answers 401) and the latter raises UnicodeDecodeError, which is a
+    ValueError and would escape an OSError handler.
+    """
     try:
-        with open(candidate) as secret_file:
-            content = secret_file.readline().strip()
+        raw = Path(candidate).read_bytes()
     except OSError as e:
         raise RuntimeError(
             f"Found `config_api` at {candidate} but could not read it "
             f"({e}). Please check the file permissions."
-        )
-    if not content:
+        ) from e
+
+    text = None
+    for encoding in _SECRET_ENCODINGS:
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
         raise RuntimeError(
-            f"The file {candidate} exists but is empty. It should "
-            f"contain the client secret on its first line."
+            f"The file {candidate} is not valid UTF-8 or UTF-16 text. "
+            f"Save it as UTF-8 (without BOM) with the client secret on "
+            f"its first line."
         )
-    for line in content.splitlines():
+
+    for line in text.splitlines():
         stripped = line.strip()
         if stripped:
             return stripped
@@ -164,6 +208,47 @@ def _load_client_secret():
     )
 
 
+def _token_error_message(errh):
+    """Turn a failed token request into an actionable message. The response
+    body is what distinguishes a wrong/rotated secret from a misconfigured
+    client, and raise_for_status() would otherwise hide it."""
+    response = getattr(errh, "response", None)
+    if response is None:
+        return f"Http Error: {errh}"
+
+    body = (response.text or "").strip()
+    try:
+        error = json.loads(body).get("error", "") or ""
+    except (ValueError, AttributeError):
+        error = ""
+
+    lines = [f"Could not obtain an API access token: {response.status_code} {response.reason}"]
+    if body:
+        lines.append(f"Server said: {body}")
+
+    source = find_client_secret_file()
+    lines.append(
+        f"`config_api` read from: {source if source is not None else '<no config_api found>'}"
+    )
+
+    if error == "invalid_client":
+        lines.append(
+            "invalid_client means the client secret was rejected. Check that "
+            "`config_api` holds the CURRENT secret for client 'hgtd-api-client', "
+            "on a single line, UTF-8 without BOM, no quotes, no trailing "
+            "whitespace. A leading BOM and a rotated secret both look like this."
+        )
+    elif error == "unauthorized_client":
+        lines.append(
+            "unauthorized_client means this client is not allowed the client_credentials grant."
+        )
+    elif error == "invalid_scope":
+        lines.append(
+            "invalid_scope usually means the requested audience is not granted to this client."
+        )
+    return "\n".join(lines)
+
+
 def _candidate_local_folder_paths():
     """Locations to look for the local_info folder, in priority order.
     Mirrors _candidate_config_api_paths():
@@ -202,6 +287,18 @@ def resolve_local_folder(create=True):
             if create:
                 candidate.mkdir(parents=True, exist_ok=True)
             # Verify writability with a tiny touch/unlink round-trip.
+            # Retried because antivirus/indexing can hold the file briefly.
+            test_file = candidate / ".hgtd_tools_write_test"
+            for attempt in range(3):
+                try:
+                    test_file.touch()
+                    test_file.unlink()
+                    break
+                except OSError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05)
+
             test_file = candidate / ".hgtd_tools_write_test"
             test_file.touch()
             test_file.unlink()
@@ -272,7 +369,8 @@ def get_access_token(grant_type="client_credentials", debug=False):
     except requests.exceptions.HTTPError as errh:
         if debug:
             print("Http Error:", errh)
-        raise requests.exceptions.HTTPError("Http Error:", errh)
+            print(">> response body:", getattr(errh.response, "text", "<none>"))
+        raise requests.exceptions.HTTPError(_token_error_message(errh)) from errh
     except requests.exceptions.ConnectionError as errc:
         if debug:
             print("Error Connecting:", errc)
@@ -356,7 +454,7 @@ def authenticate(u_name, pw, totp, local_folder):
         token = get_access_token()
         # write token and valid user name to localFolder,
         # this overwrites if a previous one existed
-        token_path = local_folder / u_name
+        token_path = local_folder / _token_filename(u_name)
         with open(token_path, "w") as outfile:
             outfile.write(token)
 
@@ -365,7 +463,7 @@ def test_for_existing_token_file(username, local_folder):
     """check the existance of token file and that its last modification was not too long ago
     not strictly respecting actual lifetime of token, but timedelta of 480min (one work day)
     """
-    token_path = local_folder / username
+    token_path = local_folder / _token_filename(username)
     if token_path.is_file():
         if datetime.datetime.now() - datetime.datetime.fromtimestamp(
             token_path.stat().st_mtime
@@ -430,7 +528,7 @@ def post_information(
     debug=False,
     dryrun=False,
     content_type="application/json",
-    files_payload={},
+    files_payload=None,
     existing_token=None,
 ):
     if debug:
@@ -456,7 +554,7 @@ def post_information(
             elif content_type == "multipart/form-data":
                 response = requests.post(
                     protectedApiUrlPrefix + endpoint,
-                    files=files_payload,
+                    files=files_payload or {},
                     data=payload,
                     headers=headers,
                 )
