@@ -874,6 +874,9 @@ SHIPMENT_COMPANIES = {
     1: "DHL",
     2: "UPS",
     1010: "Astra",
+    1011: "Self-transport (plane)",
+    1012: "Self-transport (train)",
+    1013: "Self-transport (car)",
 }
 
 # Statuses accepted by the ProdDB. Only "Received" has a side effect, and only

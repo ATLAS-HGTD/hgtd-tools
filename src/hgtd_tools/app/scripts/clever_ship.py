@@ -308,7 +308,7 @@ def build_parser():
         "--company",
         required=True,
         metavar="COMPANY",
-        help="shipment company: company_id or name (dhl, ups, astra)",
+        help="shipment company: company_id or name (dhl, ups, astra, car, train, plane)",
     )
     ship.add_argument(
         "--tracking-number",

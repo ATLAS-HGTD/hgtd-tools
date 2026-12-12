@@ -2129,8 +2129,27 @@ def sanitize(str_to_sanitize):
 
 # === Shipments
 
+SHIPMENT_COMPANY_ENDPOINT = "/shipmentcomany"  # the typo is already in the API, not tools' mistake
 SHIPMENTS_ENDPOINT = "/shipment"
 SHIPMENT_ENDPOINT = "/shipment/{shipment_id}/"
+
+
+def create_shipment_company(
+    company_name, company_address, company_website, username, dryrun=False, access_token=None
+):
+    payload = {
+        "is_record_deleted": "F",  # we want to record this as something that is not "deleted", so we put "F"
+        "name": company_name,
+        "address": company_address,
+        "website": company_website,
+        "record_insertion_user": username,
+    }
+    return api.post_information(
+        SHIPMENT_COMPANY_ENDPOINT,
+        payload,
+        dryrun=dryrun,
+        existing_token=access_token,
+    )
 
 
 def _shipment_post(path, payload, dryrun=False, access_token=None):

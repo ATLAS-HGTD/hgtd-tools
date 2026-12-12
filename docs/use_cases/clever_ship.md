@@ -144,7 +144,7 @@ failed traversal, without the value being named in the root-resolution step.
 |---|---|---|---|
 | `--from` | yes | — | origin: shortname, `location_id` or exact `location_name` |
 | `--to` | yes | — | destination: shortname, `location_id` or exact `location_name` |
-| `--company` | yes | — | shipment company: `company_id` or name (`dhl`, `ups`) |
+| `--company` | yes | — | shipment company: `company_id` or name (`dhl`, `ups`, `astra`, `plane`, `train`, `car`) |
 | `--tracking-number` | no | generated | must be unique — the created record is read back by this value |
 | `--date` | no | today | shipment date, `YYYY-MM-DD` |
 | `--status` | no | `Created` | `Created`, `Shipped` or `Cancel`. `Received` is refused. |
