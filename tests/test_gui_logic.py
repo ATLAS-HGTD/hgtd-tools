@@ -439,3 +439,23 @@ def test_network_is_blocked(no_network):
         requests.get("https://hgtddb-api.web.cern.ch/hgtddb/partslist")
     assert no_network == ["GET https://hgtddb-api.web.cern.ch/hgtddb/partslist"]
     no_network.clear()  # provoked on purpose, don't fail this test
+
+
+@pytest.mark.parametrize("vendor", ["C", "S", "G", "M"])
+@pytest.mark.parametrize("vessel", ["M", "D"])
+def test_preproduction_fts_of_every_vendor_fit_module0_and_demonstrator_v2(vendor, vessel):
+    """Pre-production FTs are 20WFT<vendor>P1F..., also the German ones (G).
+
+    Regression: the German generation was listed as 20WFTGPF, which matches no
+    real SN, so no German pre-production FT could be found or connected.
+    """
+    slot = {"PEB_type": "3F", "FT_length_category": 38, "FT_Length_mm": 370.6}
+    req = logic.ft_requirement_for_slot(slot, vessel)
+    sn = f"20WFT{vendor}P1F38022"
+    assert util.check_SN_valid(sn)[0]
+    assert logic.ft_fits_requirement(sn, req.ft_filter)
+    gens, category = logic.parse_ft_filter(req.ft_filter)
+    parts = [{"serial_number": sn, "part_id": 1}]
+    assert util.select_parts(
+        parts, sn_does_include_any=" ".join(gens), sn_chars_9_to_10_eq=category
+    )

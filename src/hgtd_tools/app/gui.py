@@ -1610,7 +1610,7 @@ class App(customtkinter.CTk):
         self.label_ft_gen.grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
 
         # demo V1 (PEB 1F): 20WFTC11F/20WFTS11F/20WFTG11F (old order cat 01--36), 20WFTG12F (new order cat 37--57)
-        # Pre-production: 20WFTCP1F/20WFTSP1F/20WFTGPF/20WFTMP1F (cat 01--62)
+        # Pre-production: 20WFTCP1F/20WFTSP1F/20WFTGP1F/20WFTMP1F (cat 01--62)
         # Main Production: 20WFTCM1F/20WFTSM1F/20WFTGM1F/20WFTMM1F (cat 01--62)
         self.label_ft_gen_output = customtkinter.CTkLabel(self.frame_ft_rel, text=" ")
         self.label_ft_gen_output.grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
