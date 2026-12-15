@@ -15,10 +15,10 @@ The GUI itself is split into `gui.py` (widgets only) and `gui_logic.py` (ProdDB 
 
 ## Running the tests locally
 
-Install the package with the `gui` and `test` extras into your development environment:
+Install the package with the `dev` and `gui` extras into your development environment:
 
 ```shell
-pip install -e ".[gui,test]"
+pip install -e ".[dev,gui]"
 ```
 
 Then, from the repository root:

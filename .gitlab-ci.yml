@@ -118,7 +118,7 @@ pytest:
     # the full python image ships tkinter; Xvfb gives Tk a virtual display
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends xvfb xauth > /dev/null
-    - pip install -e ".[gui,test]"
+    - pip install -e ".[dev,gui]"
   script:
     - xvfb-run -a pytest -ra --junitxml=pytest-report.xml
   artifacts:

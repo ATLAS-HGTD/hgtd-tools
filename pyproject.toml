@@ -33,11 +33,10 @@ dependencies = [
 name = "Annika Stein"
 email = "annika.stein@cern.ch"
 [project.optional-dependencies]
-dev = [ "jupyterlab>=4.6", "pre-commit>=4.3" ]
+dev = [ "jupyterlab>=4.6", "pre-commit>=4.3", "pytest>=8" ]
 dev-extra = [ "build", "twine" ]
 docs = [ "markdown>=3", "zensical>=0.1" ]
 gui = [ "customtkinter>=5.2.2", "pillow>=10" ]
-test = [ "pytest>=8" ]
 ai = [ "ollama", "opencv-python" ]
 [project.urls]
 Documentation = "https://hgtd-tools.docs.cern.ch/"

@@ -278,6 +278,8 @@ def test_place_du_validation(db, detector):
             logic.plan_place_du(du, detector, pos, du_type, USER, _slots())
 
 
+# the checks for match are inclusively, message contains at least that
+# in the FM03 example below, the message continues with more SU types
 @pytest.mark.parametrize(
     "pos,du_type,msg",
     [
