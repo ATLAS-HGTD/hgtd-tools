@@ -54,7 +54,7 @@ If you are developing features yourself or want to resolve an issue, please [For
 
 !!! warning "Known problem with triggering downstream pipelines coming from a fork"
 
-    One may declare it a bug or a feature of gitlab (decide yourself :D), which currently prevents running a downstream pipeline directly from the merge request coming from a fork of the project. That is why only pre-commit will run (telling you about formatting etc.), and the actual api-testing needs to be manually triggered by `anstein` as repo owner, which executes a "Merged results" pipeline. It also has an upside, no arbitrary code can get executed downstream before a review.
+    One may declare it a bug or a feature of gitlab (decide yourself :D), which currently prevents running a downstream pipeline directly from the merge request coming from a fork of the project. That is why only pre-commit (telling you about formatting etc.) and the offline `pytest` suite will run, and the actual api-testing needs to be manually triggered by `anstein` as repo owner, which executes a "Merged results" pipeline. It also has an upside, no arbitrary code can get executed downstream before a review.
 
 ### Recurring contributor
 
@@ -63,6 +63,8 @@ After your first MR, we can add you on the `Developers` list of the main reposit
 ### For all contributions: CI
 
 We run a set of basic pre-commit checks for your MR, so be prepared to modify the changed files according to the `.gitlab-ci.yaml` pipeline before your MR can be merged. Test your changes locally before pushing (and avoid using unneccessary CI time + core-h), using the instructions outlined in the pre-commit paragraph.
+
+The `pytest` job runs the automated tests of the GUI and its logic on every MR. Please run them locally before pushing as well, see [Automated tests](testing.md).
 
 !!! tip "Commit messages to control CI"
 
@@ -74,7 +76,7 @@ We run a set of basic pre-commit checks for your MR, so be prepared to modify th
 
     (note the `[skip ci]` flag).
 
-    For commits only involving documentation updates, one may add the more specific tag `[skip report]` to skip the reporting (`test` stage) and only run quick jobs like `pre-commit` (`build` stage) and `zensical` docs pages building (`deploy_docs` stage).
+    For commits only involving documentation updates, one may add the more specific tag `[skip report]` to skip the reporting and the tests (`test` stage) and only run quick jobs like `pre-commit` (`build` stage) and `zensical` docs pages building (`deploy_docs` stage).
 
 ## New version policy and process
 The procedure for tagging new versions of this software is outlined in [procedure_new_release](procedure_new_release.md).
