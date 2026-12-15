@@ -1,9 +1,13 @@
 """Drive the real GUI against the in-memory ProdDB.
 
-Needs a display (e.g. `xvfb-run pytest tests/test_gui_smoke.py`); skipped otherwise.
+Needs tkinter, customtkinter and a display. On a headless Linux machine run
+`xvfb-run -a pytest`. Without them these tests are skipped, unless the
+environment variable HGTD_REQUIRE_GUI_TESTS is set (as in CI): then a missing
+GUI stack is an error instead of a silent skip.
 """
 
 import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -13,9 +17,16 @@ from fake_proddb import FakeProdDB
 
 from hgtd_tools import data
 
-customtkinter = pytest.importorskip("customtkinter")
-if not os.environ.get("DISPLAY") and os.name != "nt":
-    pytest.skip("no display", allow_module_level=True)
+if os.environ.get("HGTD_REQUIRE_GUI_TESTS"):
+    import customtkinter  # noqa: F401  # fail loudly if the GUI stack is missing
+
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        raise RuntimeError("HGTD_REQUIRE_GUI_TESTS is set but there is no DISPLAY (use xvfb-run)")
+else:
+    pytest.importorskip("customtkinter")
+    # only X11 needs DISPLAY; macOS and Windows draw natively
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("no display (on headless Linux use xvfb-run)", allow_module_level=True)
 
 from hgtd_tools.app import gui  # noqa: E402
 

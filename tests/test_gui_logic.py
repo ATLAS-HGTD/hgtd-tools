@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import pytest
+import requests
 from fake_proddb import FakeProdDB
 
 from hgtd_tools import data, util
@@ -430,3 +431,11 @@ def _slot_table_problems():
 def test_slot_table_maps_each_du_position_to_exactly_one_slot():
     ambiguous, missing = _slot_table_problems()
     assert not ambiguous and not missing
+
+
+def test_network_is_blocked(no_network):
+    """The autouse guard in conftest.py refuses real HTTP requests."""
+    with pytest.raises(requests.exceptions.ConnectionError):
+        requests.get("https://hgtddb-api.web.cern.ch/hgtddb/partslist")
+    assert no_network == ["GET https://hgtddb-api.web.cern.ch/hgtddb/partslist"]
+    no_network.clear()  # provoked on purpose, don't fail this test

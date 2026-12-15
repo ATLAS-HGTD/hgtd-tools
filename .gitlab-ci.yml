@@ -103,6 +103,38 @@ pages:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: never
 
+pytest:
+  stage: test
+  image: registry.cern.ch/docker.io/library/python:3.12
+  needs: []                   # no artifacts needed, start right away
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    HGTD_REQUIRE_GUI_TESTS: "1"  # a missing GUI stack fails instead of skipping
+  cache:
+    key: pytest-pip
+    paths:
+      - .cache/pip
+  before_script:
+    # the full python image ships tkinter; Xvfb gives Tk a virtual display
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends xvfb xauth > /dev/null
+    - pip install -e ".[gui,test]"
+  script:
+    - xvfb-run -a pytest -ra --junitxml=pytest-report.xml
+  artifacts:
+    when: always              # show results in the MR also when tests fail
+    reports:
+      junit: pytest-report.xml
+    expire_in: 1 week
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    # same skip token as the other test-stage jobs (docs-only commits)
+    - if: '$CI_COMMIT_MESSAGE =~ /(?i)\[skip[ -]report\]/'
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
 api_report:
   stage: test
   trigger:

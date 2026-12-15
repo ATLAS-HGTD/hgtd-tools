@@ -24,6 +24,7 @@ dist/*
 .venv*
 .vscode*
 .continue
+*.patch
 
 # ================================================================
 # Generated static webpage files (e.g. mkdocs, zensical)
