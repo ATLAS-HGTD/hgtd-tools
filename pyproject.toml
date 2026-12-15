@@ -108,3 +108,7 @@ artifacts = [ "src/hgtd_tools/assets/*" ]
 [tool.hatch.build.targets.wheel]
 packages = [ "src/hgtd_tools" ]
 artifacts = [ "src/hgtd_tools/assets/*" ]
+
+[tool.pytest.ini_options]
+pythonpath = [ "tests" ]
+testpaths = [ "tests" ]

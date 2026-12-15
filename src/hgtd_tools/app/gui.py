@@ -1,12 +1,34 @@
+"""Graphical interface of hgtd-tools (customtkinter).
+
+This module only builds widgets and reacts to user input. Everything that
+talks to ProdDB or encodes assembly rules lives in `gui_logic`, which has no
+tkinter dependency.
+
+Threading model: slow work (ProdDB requests) runs on worker threads started
+by `App._run_task`. Workers never touch a widget; they hand their result to
+the Tk main thread through a queue that `App._pump_ui_queue` drains.
+"""
+
+import queue
 import threading
 import tkinter
+import traceback
 from dataclasses import dataclass
 from importlib import metadata
 
 import customtkinter
-import requests
 
-from hgtd_tools import api, data, util
+from hgtd_tools import api, util
+from hgtd_tools.app import gui_logic as logic
+from hgtd_tools.app.gui_logic import (
+    MODE_DU,
+    MODE_FT,
+    MODE_MA,
+    MODE_ML,
+    MODE_PEB,
+    PLACEHOLDER,
+    SELECTION_PLACEHOLDERS,
+)
 from hgtd_tools.asset_helpers import (
     load_image_from_assets,
     load_image_from_assets_as_b64,
@@ -25,7 +47,7 @@ class GuiConfig:
 
     title: str = "HGTD Tools"
     geometry: str = "1500x1000"
-    default_operation_mode: str = "Module Assembly"
+    default_operation_mode: str = MODE_MA
     fillColor_SU: str = "#f4f4bb"
     fillColor_Slot: str = "#FFFFFF"
     fillColor_SU_Text: str = "#aaaaaa"
@@ -46,82 +68,33 @@ class GuiConfig:
 GUI_CONFIG = GuiConfig()
 
 _MODE_TO_SHORT = {
-    "Module Assembly": "MA",
-    "Module Loading": "ML",
-    "Detector Assembly (CERN): DU": "DU",
-    "Detector Assembly (CERN): PEB": "PEB",
-    "Detector Assembly (CERN): FT": "FT",
+    MODE_MA: "MA",
+    MODE_ML: "ML",
+    MODE_DU: "DU",
+    MODE_PEB: "PEB",
+    MODE_FT: "FT",
 }
 LAYOUT_BY_MODE = {
-    "Module Assembly": dict(ma=True, combobox=False, canvas=False, ft=False),
-    "Module Loading": dict(ma=False, combobox=True, canvas=True, ft=False),
-    "Detector Assembly (CERN): DU": dict(ma=False, combobox=True, canvas=True, ft=False),
-    "Detector Assembly (CERN): PEB": dict(ma=False, combobox=True, canvas=False, ft=False),
-    "Detector Assembly (CERN): FT": dict(ma=False, combobox=False, canvas=False, ft=True),
+    MODE_MA: dict(ma=True, combobox=False, canvas=False, ft=False),
+    MODE_ML: dict(ma=False, combobox=True, canvas=True, ft=False),
+    MODE_DU: dict(ma=False, combobox=True, canvas=True, ft=False),
+    MODE_PEB: dict(ma=False, combobox=True, canvas=False, ft=False),
+    MODE_FT: dict(ma=False, combobox=False, canvas=False, ft=True),
 }
-_NONE_ATTRS = (
-    "par_type",
-    "chi_type",
-    "child_conn",
-    "ft_conn",
-    "child_manu",
-    "MA_mod_par_manu",
-    "MA_mod_par_loc",
-    "module_flex_child_loc",
-    "HY_HV_child_loc",
-    "HY_LV_child_loc",
-    "MA_mod_par_conn",
-    "MF_child_conn",
-    "HY_HV_child_conn",
-    "HY_LV_child_conn",
-)
-_LIST_ATTRS = (
-    "interlockSlots",
-    "this_DU_relations_MODULE",
-    "this_MODULE_relations_DU",
-    "this_MODULE_relations_SLOT",
-    "this_FT_relations_SLOT",
-    "this_SLOT_relations_FT",
-    "this_MOD_relations_MF",
-    "this_MOD_relations_HY_HV",
-    "this_MOD_relations_HY_LV",
-    "this_MOD_relations_HY_unknownPosition",
-    "this_MOD_relations_HY_invalidPosition",
-    "this_MF_relations_MOD",
-    "this_HY_HV_relations_MOD",
-    "this_HY_LV_relations_MOD",
-    "possible_parents",
-    "possible_children",
-    "possible_ft",
-    "possible_MA_mod_par",
-    "possible_MF",
-    "possible_HY_HV",
-    "possible_HY_LV",
-    "clicked_module",
-)
-_REQUEST_EXCEPTIONS = (
-    requests.exceptions.HTTPError,
-    requests.exceptions.ConnectionError,
-    requests.exceptions.Timeout,
-    requests.exceptions.RequestException,
-    ValueError,
-    RuntimeError,
-)
-SELECTION_PLACEHOLDERS = {"- Select -", "", "- automatic -", "VxLyQz"}
-
-
-_N_ITEMS_PER_CBX_PAGE = 16
-
-
-def _chunk(seq, n=_N_ITEMS_PER_CBX_PAGE):
-    """Takes list and length of chunk, returns chunked list of lists."""
-    return [seq[i : i + n] for i in range(0, len(seq), n)]
-
-
-_DU_TYPES_INCLUDING_ALL = ["All DU types"] + data.allDUkeysList
-_PEB_TYPES_INCLUDING_ALL = ["All PEB types"] + data.allPEBs
-DU_TYPES_CHUNKED = _chunk(_DU_TYPES_INCLUDING_ALL, _N_ITEMS_PER_CBX_PAGE)
-PEB_TYPES_CHUNKED = _chunk(_PEB_TYPES_INCLUDING_ALL, _N_ITEMS_PER_CBX_PAGE)
+# Module Assembly branch -> (paged-combobox key, combobox attribute)
+_MA_WIDGETS = {
+    "Module": ("MA-MO", "combobox_MA_mod_par"),
+    "Module Flex": ("MA-MF", "combobox_MA_MF_chi"),
+    "HY_HV": ("MA-Hybrid-HV", "combobox_MA_HY_HV_chi"),
+    "HY_LV": ("MA-Hybrid-LV", "combobox_MA_HY_LV_chi"),
+}
+# Module Assembly child branch -> (delete button attribute, label in messages)
+_MA_CHILD_UI = {
+    "Module Flex": ("button_delete_child_MF", "MF"),
+    "HY_HV": ("button_delete_child_HY_HV", "HY HV-side"),
+    "HY_LV": ("button_delete_child_HY_LV", "HY LV-side"),
+}
+_UI_QUEUE_POLL_MS = 50
 
 
 class ToplevelWindow(customtkinter.CTkToplevel):
@@ -207,15 +180,11 @@ class LoginDialog(customtkinter.CTkToplevel):
         self.button_auth.grid(row=row, column=0, padx=10, pady=(15, 10))
 
     def auth(self):
-        try:
-            self.auth_user, self.last_responseText = api.get_user(
-                self.username_variable.get(),
-                self.password_variable.get(),
-                self.totp_variable.get(),
-            )
-        except _REQUEST_EXCEPTIONS as e:
-            self.last_responseText = str(e)
-
+        self.auth_user, self.last_responseText = logic.login(
+            self.username_variable.get(),
+            self.password_variable.get(),
+            self.totp_variable.get(),
+        )
         self.callback(self.auth_user, self.last_responseText)
         self.destroy()
 
@@ -227,30 +196,22 @@ NO_USER = "None"
 NEW_USER_PLACEHOLDER = "new..."
 
 
-class _NotLoggedIn(RuntimeError):
-    """Raised instead of building a ProdDB payload without a real user."""
-
-
 class App(customtkinter.CTk):
-    def _report_api_status(self, expected_prefix="20"):
-        """Set self.api_status and progressbar color from self.last_responseText.
+    # ------------------------------------------------------------------
+    # Status line, progress bar, messages
+    # ------------------------------------------------------------------
 
-        Returns True if the response starts with expected_prefix (e.g. "200" or "20"),
-        False otherwise. Does not touch self.label_info; the caller decides what
-        message to show.
-        """
-        ok = str(self.last_responseText).startswith(expected_prefix)
+    def _set_api_status(self, ok):
+        """Record whether the latest ProdDB request succeeded, color the bar."""
         self.api_status = 1 if ok else 0
         color = GUI_CONFIG.progress_color_OK if ok else GUI_CONFIG.progress_color_ERROR
         self.progressbar.configure(progress_color=color)
-        return ok
 
-    def _show_error(self, prefix, exception=None):
-        """Show an error message on the info label using either self.last_responseText
-        or the provided exception string. Always also prints to stdout for the log.
-        """
-        msg = self.last_responseText if exception is None else str(exception)
-        info_text = wrapped_text.fill(f"Error: {prefix}\n{msg}" if msg else f"Error: {prefix}")
+    def _show_error(self, prefix, detail=""):
+        """Show an error on the info label and stdout."""
+        info_text = wrapped_text.fill(
+            f"Error: {prefix}\n{detail}" if detail else f"Error: {prefix}"
+        )
         print(f">>> {info_text}")
         self.label_info.configure(text=info_text)
 
@@ -266,120 +227,167 @@ class App(customtkinter.CTk):
         print(f">>> {info_text}")
         self.label_info.configure(text=info_text)
 
-    def _selected_non_placeholders(self, required_values, warning_msg):
-        """Returns True if all required values are non-placeholder, False otherwise.
+    def _clear_info(self):
+        self.label_info.configure(text=" ")
 
-        Configures self.label_info (space on success, else `warning_msg`).
-        """
-        if any(v in SELECTION_PLACEHOLDERS for v in required_values):
+    def _show_api_failure(self, exc, default="ProdDB API request failed."):
+        self._set_api_status(False)
+        self._show_error(exc.context or default, exc.detail)
+
+    def _selected_non_placeholders(self, required_values, warning_msg):
+        """Returns True if all required values are non-placeholder, False otherwise."""
+        if logic.any_placeholder(required_values):
             self._show_warning(warning_msg)
             return False
-        self.label_info.configure(text=" ")
+        self._clear_info()
         return True
 
-    def _logged_in(self):
-        """True if a user is authenticated, else False. Configures label_info."""
-        if not self._user_is_valid():
-            err_text = (
-                "Please login with your CERN account, because this operation requires a user name."
-            )
-            self._show_error(err_text, exception="")
-            return False
-        self.label_info.configure(text=" ")
-        return True
+    # ------------------------------------------------------------------
+    # User
+    # ------------------------------------------------------------------
 
     def _user_is_valid(self):
-        """True only for a real, non-placeholder user name.
-
-        self.user must be a non-empty string that is neither NO_USER nor a
-        combobox placeholder. Anything else - including a genuine None,
-        which change_user_event used to assign - counts as "not logged in".
-        """
+        """True only for a real, non-placeholder user name."""
         if not isinstance(self.user, str):
             return False
         return self.user.strip() not in ("", NO_USER, NEW_USER_PLACEHOLDER)
 
-    def _insertion_user(self):
-        """Return the user name to record in a ProdDB payload.
+    def _require_user(self):
+        """The logged-in CERN account, or None after showing an error.
 
-        Every payload written to ProdDB carries a real CERN account name.
-        If this is ever reached without a valid login, the error is shown
-        and _NotLoggedIn is raised, so the request is not built - let alone
-        sent - with a null user.
+        Every payload written to ProdDB carries a real account name as
+        record_insertion_user, so writes start with this check.
         """
         if not self._user_is_valid():
             self._show_error(
-                "No user is logged in, so nothing was written to ProdDB API.",
-                exception="",
+                "Please login with your CERN account, because this operation requires a user name."
             )
-            raise _NotLoggedIn("no user logged in")
+            return None
+        self._clear_info()
         return self.user
 
-    def _check_version_against_upstream(self):
-        """Compare local __version__ to upstream, warn if outdated.
+    # ------------------------------------------------------------------
+    # Background work
+    # ------------------------------------------------------------------
 
-        Sets self.version_full_text and updates self.label_credits on stale release.
-        Returns None — purely a side-effecting setup step called from __init__.
+    def _post_to_ui(self, fn, *args):
+        """Thread-safe: schedule fn(*args) on the Tk main thread."""
+        self._ui_queue.put((fn, args))
+
+    def _pump_ui_queue(self):
+        """Main thread: run callbacks queued by worker threads."""
+        while True:
+            try:
+                fn, args = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn(*args)
+            except Exception:
+                traceback.print_exc()
+        self._pump_after_id = self.after(_UI_QUEUE_POLL_MS, self._pump_ui_queue)
+
+    def _run_task(self, work, on_done=None, *, on_error=None, error_msg=None):
+        """Run `work()` on a worker thread, then `on_done(result)` on the Tk thread.
+
+        `work` must not touch widgets: read everything it needs from the UI
+        before calling this, and pass it in through a closure.
+
+        Failures are shown on the info label: `logic.ApiFailure` as an API error
+        (red progress bar, `error_msg` overriding the failure's own context),
+        `logic.RelationRefused` as a rule violation. `on_error()` then runs on
+        the Tk thread so the caller can reset its state.
         """
-        try:
-            upstream_version, self.last_responseText = api.get_version()
-        except _REQUEST_EXCEPTIONS as e:
-            upstream_version = None
-            self.last_responseText = str(e)
-        if not self._report_api_status(expected_prefix="200"):
-            self._show_error(
-                "Version of hgtd-tools could not be compared to upstream, check your web connection!"
-            )
-            return
 
-        if "rc" in self.my_version:
-            print(f"This is Release Candidate {self.my_version}.")
-            print(f"Latest published release: {upstream_version}.")
-            return
-        if self.my_version != upstream_version:
-            print("You are not running the most recent release.")
-            print(f"Yours: {self.my_version}; latest published: {upstream_version}.")
-            print("Consider updating to a new release, following these instructions:")
-            print("https://hgtd-tools.docs.cern.ch/getting_started/update/")
-            self.version_full_text = self.version_full_text + "\noutdated release, please update"
-            self.label_credits.configure(text=self.version_full_text)
-        else:
-            print(f"You are running the most recent release {self.my_version}. Enjoy!")
+        def worker():
+            try:
+                result = work()
+            except logic.RelationRefused as e:
+                self._post_to_ui(self._task_refused, e, on_error)
+            except logic.ApiFailure as e:
+                self._post_to_ui(self._task_failed, e, on_error, error_msg)
+            except Exception as e:
+                traceback.print_exc()
+                self._post_to_ui(
+                    self._task_failed,
+                    logic.ApiFailure(repr(e), context="Unexpected error."),
+                    on_error,
+                    None,
+                )
+            else:
+                self._post_to_ui(self._task_succeeded, result, on_done)
 
-    def _confirm_by_typing(self, prompt, expected="OVERWRITE"):
-        """Show an input dialog and return whether the user typed `expected` exactly.
-
-        Args:
-            prompt: full text shown in the dialog body.
-            expected: the string the user must retype verbatim. Can be a hardcoded
-                keyword like "OVERWRITE" or a dynamic value like a VLQ position
-                ("V0L1Q2"). Whatever you pass is what gets compared — keeps the
-                dialog logic uniform across both confirmation styles.
-
-        Returns:
-            True iff the user typed exactly `expected`, False if they cancelled
-            or typed anything else.
-        """
-        dialog = customtkinter.CTkInputDialog(text=prompt, title="Confirm dialog")
-        confirmed = dialog.get_input()
-        return confirmed == expected
-
-    def _run_with_progress(self, target, *args):
-        """Spawn a daemon thread for `target(*args)` and start polling the progressbar.
-
-        Returns the started thread so callers can introspect it (e.g. for .is_alive()).
-        All threaded DB calls should use this wrapper instead of building a Thread
-        by hand, so the progressbar is guaranteed to update.
-        """
-        thread = threading.Thread(target=target, args=args)
+        thread = threading.Thread(target=worker, daemon=True)
         thread.start()
         self._update_progressbar(thread)
         return thread
 
+    def _task_succeeded(self, result, on_done):
+        self._set_api_status(True)
+        if on_done is not None:
+            on_done(result)
+
+    def _task_failed(self, exc, on_error, error_msg):
+        self._set_api_status(False)
+        self._show_error(error_msg or exc.context or "ProdDB API request failed.", exc.detail)
+        if on_error is not None:
+            on_error()
+
+    def _task_refused(self, exc, on_error):
+        self._set_api_status(True)  # the API answered fine, the rules said no
+        self._show_error(str(exc))
+        if on_error is not None:
+            on_error()
+
+    def _run_write(self, plan_fn, on_done=None, *, success_msg=None, error_msg=None):
+        """Plan (worker) -> confirm (Tk) -> execute (worker) -> on_done(plan) (Tk).
+
+        Only one write runs at a time; a second click while one is in flight
+        is rejected instead of racing it.
+        """
+        if self._write_in_progress:
+            self._show_warning("Another database change is still running, please wait.")
+            return
+        self._write_in_progress = True
+
+        def release():
+            self._write_in_progress = False
+
+        def planned(plan):
+            c = plan.confirmation
+            if c is not None and not self._confirm_by_typing(c.prompt, c.expected):
+                release()
+                if c.decline_message:
+                    self._show_warning(c.decline_message)
+                return
+            self._run_task(
+                lambda: (logic.execute_plan(plan), plan)[1],
+                executed,
+                on_error=release,
+                error_msg=error_msg,
+            )
+
+        def executed(plan):
+            release()
+            if success_msg:
+                self._show_info(success_msg)
+            if plan.warnings:
+                n = len(plan.warnings)
+                header = f"{n} issue(s) while writing to ProdDB:" if n > 1 else ""
+                self._show_warning("\n".join([header, *plan.warnings] if header else plan.warnings))
+            if on_done is not None:
+                on_done(plan)
+
+        self._run_task(plan_fn, planned, on_error=release, error_msg=error_msg)
+
+    def _confirm_by_typing(self, prompt, expected="OVERWRITE"):
+        """Show an input dialog and return whether the user typed `expected` exactly."""
+        dialog = customtkinter.CTkInputDialog(text=prompt, title="Confirm dialog")
+        return dialog.get_input() == expected
+
     def _update_progressbar(self, thread):
         """Continously move progressbar, and update its color."""
         if thread.is_alive():
-            # update progressbar
             self.progressbar.step()
             self.after(250, self._update_progressbar, thread)
             self.progressbar.configure(progress_color=GUI_CONFIG.progress_color_WAIT)
@@ -389,6 +397,48 @@ class App(customtkinter.CTk):
                 self.progressbar.configure(progress_color=GUI_CONFIG.progress_color_ERROR)
             else:
                 self.progressbar.configure(progress_color=GUI_CONFIG.progress_color_OK)
+
+    # ------------------------------------------------------------------
+    # Startup
+    # ------------------------------------------------------------------
+
+    def _check_version_against_upstream(self):
+        """Compare local __version__ to upstream, mark the credits if outdated."""
+        try:
+            upstream_version = logic.fetch_upstream_version()
+        except logic.ApiFailure as e:
+            self._show_api_failure(e)
+            return
+        self._set_api_status(True)
+        status = logic.compare_versions(self.my_version, upstream_version)
+        if status == "rc":
+            print(f"This is Release Candidate {self.my_version}.")
+            print(f"Latest published release: {upstream_version}.")
+        elif status == "outdated":
+            print("You are not running the most recent release.")
+            print(f"Yours: {self.my_version}; latest published: {upstream_version}.")
+            print("Consider updating to a new release, following these instructions:")
+            print("https://hgtd-tools.docs.cern.ch/getting_started/update/")
+            self.version_full_text = self.version_full_text + "\noutdated release, please update"
+            self.label_credits.configure(text=self.version_full_text)
+        else:
+            print(f"You are running the most recent release {self.my_version}. Enjoy!")
+
+    def _init_state(self):
+        """Per-mode runtime state (no widgets)."""
+        self.parent_choices = logic.EMPTY_CHOICES
+        self.child_choices = logic.EMPTY_CHOICES
+        self.ft_choices = logic.EMPTY_CHOICES
+        self.ma_choices = {b: logic.EMPTY_CHOICES for b in logic.MA_BRANCHES}
+        self.du_state = None  # logic.DUState of the DU on the canvas
+        self.peb_type = None
+        self.clicked_module = None  # DU -> Module relation clicked on the canvas
+        self.ft_slot_relations = []
+        self.ma_child_relations = {b: [] for b in _MA_CHILD_UI}
+        self.module_children = logic.ModuleChildren()
+        self.ft_filter = ""
+        self.combined_slot = ""
+        self._pending_slow_warning = False
 
     def _build_sidebar_logo(self):
         """Top-of-sidebar app logo + version / author line."""
@@ -628,16 +678,7 @@ class App(customtkinter.CTk):
 
     def _reset_runtime_state(self):
         """Wipe per-mode runtime state. Called on every operation-mode change."""
-        for attr in _LIST_ATTRS:
-            setattr(self, attr, [])
-        for attr in _NONE_ATTRS:
-            setattr(self, attr, None)
-
-        self.displayedDUtype = "None"
-        self.displayed_PEB_type = "None"
-        self.ft_filter = ""
-        self.combined_slot = ""
-        self.partstree = None
+        self._init_state()
 
         # Module-level buttons
         self.button_inspect_clicked.configure(text="INSPECT CLICKED MODULE", state="disabled")
@@ -647,8 +688,8 @@ class App(customtkinter.CTk):
         self.button_delete_child_HY_LV.configure(state="disabled")
 
         # DA-family comboboxes + optionmenus
-        self.combobox_par_type.set("- Select -")
-        self.combobox_chi_type.set("- Select -")
+        self.combobox_par_type.set(PLACEHOLDER)
+        self.combobox_chi_type.set(PLACEHOLDER)
         self.optionmenu_child_conn.set("All children")
         self.optionmenu_ft_conn.set("All FTs")
         self.combobox_child_manu.set("All manufacturers")
@@ -666,7 +707,7 @@ class App(customtkinter.CTk):
 
         # Progress + canvas
         self.progressbar.set(0)
-        self.label_info.configure(text=" ")
+        self._clear_info()
         self.canvas.delete("all")
 
     def _build_paged_combobox(
@@ -789,58 +830,6 @@ class App(customtkinter.CTk):
         self.canvas.grid() if flags["canvas"] else self.canvas.grid_remove()
         self.label_info.grid()  # always
         self.frame_ft_rel.grid() if flags["ft"] else self.frame_ft_rel.grid_remove()
-
-    def _fetch_relations(
-        self,
-        fn,
-        ofKind=None,
-        error_msg="Relations could not be loaded from ProdDB API.",
-        show_error=True,
-    ):
-        """Call util fn (with optional ofKind kwarg), handle exceptions and API status.
-        Returns (relations_list, ok_bool).
-        """
-        try:
-            kwargs = {}
-            if ofKind is not None:
-                kwargs["ofKind"] = ofKind
-            rels, self.last_responseText = fn(**kwargs)
-        except _REQUEST_EXCEPTIONS as e:
-            rels, self.last_responseText = [], str(e)
-
-        ok = self._report_api_status(expected_prefix="200")
-        if not ok and show_error:
-            self._show_error(error_msg)
-        return rels, ok
-
-    def _fetch_relevant_parts(self, kind, error_msg, getFullAttributes=False, useLocal=False):
-        """Fetch a list of parts via util.get_relevant_parts, handle exceptions and API status.
-        Returns (parts_list, ok_bool).
-        """
-        try:
-            parts, self.last_responseText = util.get_relevant_parts(
-                kind,
-                getFullAttributes=getFullAttributes,
-                useLocal=useLocal,
-            )
-        except _REQUEST_EXCEPTIONS as e:
-            parts, self.last_responseText = [], str(e)
-
-        ok = self._report_api_status(expected_prefix="200")
-        if not ok:
-            self._show_error(error_msg)
-        return parts, ok
-
-    def _isInSlot(self, rect, x, y):
-        """Returns if clicked coordinates are inside of rectangle (boolean)."""
-        isInSlot = False
-        left = rect["x"]
-        right = rect["x"] + rect["w"]
-        top = rect["y"]
-        bottom = rect["y"] + rect["h"]
-        if right >= x and left <= x and bottom >= y and top <= y:
-            isInSlot = True
-        return isInSlot
 
     def __init__(self):
         """Initialize GUI window, in Module Assembly mode, default variables."""
@@ -1091,8 +1080,6 @@ class App(customtkinter.CTk):
         )
         self.canvas.grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
         self.canvas.bind("<Button-1>", self.canvas_event_click)
-        self.displayedDUtype = "None"
-        self.interlockSlots = []
 
         # *********************************************
         #
@@ -1724,488 +1711,477 @@ class App(customtkinter.CTk):
         #
         # *************************************************
 
-        # First startup of program: default values
         self.api_status = 1
-        self.last_responseText = ""
         # always a string: NO_USER before login, the CERN account after
         self.user = NO_USER
         self.users = [NO_USER, NEW_USER_PLACEHOLDER]
+        self.slots = None
+        self.manufacturers, self.locations = [], []
+        self._write_in_progress = False
+        self._init_state()
+        self._ui_queue = queue.Queue()
+        self._pump_ui_queue()
 
         print("=" * 80)
         print("Welcome to hgtd-tools!")
         print("-" * 80)
         self._check_version_against_upstream()
 
-        self.fetch_slots()
         try:
-            self.manufacturers, self.last_responseText = util.get_manufacturers()
-            self.locations, self.last_responseText = util.get_locations()
-        except _REQUEST_EXCEPTIONS as e:
-            self.manufacturers = []
-            self.locations = []
-            self.last_responseText = str(e)
-        if not self._report_api_status(expected_prefix="200"):
-            self._show_error("Manufacturers / locations could not be loaded from ProdDB API.")
+            self.slots = logic.load_slots()
+            self.manufacturers, self.locations = logic.load_reference_data()
+        except logic.ApiFailure as e:
+            self._show_api_failure(e)
             return
+        self._set_api_status(True)
 
-        self.combobox_child_manu.configure(
-            values=["All manufacturers"] + [m["manufacturer_name"] for m in self.manufacturers]
-        )
-        self.combobox_MA_mod_par_manu.configure(
-            values=["All manufacturers"] + [m["manufacturer_name"] for m in self.manufacturers]
-        )
-        self.combobox_MA_mod_par_loc.configure(
-            values=["All locations"] + [m["location_name"] for m in self.locations]
-        )
-        self.combobox_MA_MF_child_loc.configure(
-            values=["All locations"] + [m["location_name"] for m in self.locations]
-        )
-        self.combobox_MA_HY_HV_child_loc.configure(
-            values=["All locations"] + [m["location_name"] for m in self.locations]
-        )
-        self.combobox_MA_HY_LV_child_loc.configure(
-            values=["All locations"] + [m["location_name"] for m in self.locations]
-        )
+        manufacturer_names = ["All manufacturers"] + [
+            m["manufacturer_name"] for m in self.manufacturers
+        ]
+        location_names = ["All locations"] + [m["location_name"] for m in self.locations]
+        self.combobox_child_manu.configure(values=manufacturer_names)
+        self.combobox_MA_mod_par_manu.configure(values=manufacturer_names)
+        for cb in (
+            self.combobox_MA_mod_par_loc,
+            self.combobox_MA_MF_child_loc,
+            self.combobox_MA_HY_HV_child_loc,
+            self.combobox_MA_HY_LV_child_loc,
+        ):
+            cb.configure(values=location_names)
         self.select_operation_mode_reload(GUI_CONFIG.default_operation_mode)
+
+    # ------------------------------------------------------------------
+    # Login
+    # ------------------------------------------------------------------
 
     def authenticate_return_function(self, result, response):
         """Finalize login attempt, update UI"""
-        self.last_responseText = response
-        if (
-            not self._report_api_status(expected_prefix="20")
-            or not isinstance(result, str)
-            or not result.strip()
-            or result in (NO_USER, NEW_USER_PLACEHOLDER)
-        ):
-            self._show_error("New user could not be authenticated.")
+        ok = (
+            str(response).startswith("20")
+            and isinstance(result, str)
+            and result.strip() != ""
+            and result not in (NO_USER, NEW_USER_PLACEHOLDER)
+        )
+        self._set_api_status(ok)
+        if not ok:
+            self._show_error("New user could not be authenticated.", str(response))
             # do not keep a previous identity alive after a failed login
             self.user = NO_USER
             self.optionmenu_user.set(NO_USER)
             return
 
-        self.label_info.configure(text=" ")
+        self._clear_info()
         self.user = result
         old_users = self.users[:-1]  # all old ones without 'new...'
         if result not in old_users:
-            new_users = old_users + [result, "new..."]
-            self.users = new_users
-            self.optionmenu_user.configure(values=new_users)
+            self.users = old_users + [result, NEW_USER_PLACEHOLDER]
+            self.optionmenu_user.configure(values=self.users)
         self.optionmenu_user.set(result)
 
     def authenticate_user(self):
         """Open a tiny window with extra inputs, return new_authenticated_user"""
         if self.user_window is None or not self.user_window.winfo_exists():
-            self.user_window = LoginDialog(
-                self.authenticate_return_function
-            )  # create window if its None or destroyed
+            self.user_window = LoginDialog(self.authenticate_return_function)
         else:
-            self.user_window.focus()  # if window exists focus it
+            self.user_window.focus()
 
     def change_user_event(self, selected_user: str):
         """Handle selection of user name, including new authentication."""
-        if selected_user == NO_USER:
-            self.user = NO_USER
-        elif selected_user == NEW_USER_PLACEHOLDER:
+        if selected_user == NEW_USER_PLACEHOLDER:
             # Drop the previous identity *before* opening the dialog: the
             # dialog is asynchronous, so anything else would let a failed
             # or abandoned login write records under the old user.
             self.user = NO_USER
-            try:
-                self.authenticate_user()
-            except _REQUEST_EXCEPTIONS as e:
-                self.last_responseText = str(e)
-                self._show_error("Login window could not be opened.")
+            self.authenticate_user()
         else:
             self.user = selected_user
+
+    # ------------------------------------------------------------------
+    # Snapshots of filter widgets (read on the Tk thread, used by workers)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _value(widget):
+        """Widget value, or None while it still shows a placeholder."""
+        v = widget.get()
+        return None if v in SELECTION_PLACEHOLDERS else v
+
+    def _pc_filters(self):
+        return logic.PCFilters(
+            par_type=self._value(self.combobox_par_type),
+            chi_type=self._value(self.combobox_chi_type),
+            child_manu=self.combobox_child_manu.get(),
+            child_conn=self.optionmenu_child_conn.get(),
+            child_sn_filter=self.entry_child_SN_filter.get(),
+        )
+
+    def _ma_filters(self):
+        return logic.MAFilters(
+            branches={
+                "Module": logic.MABranchFilter(
+                    location=self.combobox_MA_mod_par_loc.get(),
+                    manufacturer=self.combobox_MA_mod_par_manu.get(),
+                    connection=self.optionmenu_MA_mod_par_conn.get(),
+                    sn_filter=self.entry_module_parent_SN_filter.get() or "",
+                ),
+                "Module Flex": logic.MABranchFilter(
+                    location=self.combobox_MA_MF_child_loc.get(),
+                    connection=self.optionmenu_MA_child_MF_conn.get(),
+                    sn_filter=self.entry_child0_SN_filter.get() or "",
+                ),
+                "HY_HV": logic.MABranchFilter(
+                    location=self.combobox_MA_HY_HV_child_loc.get(),
+                    connection=self.optionmenu_MA_child_HY_HV_conn.get(),
+                    sn_filter=self.entry_child1_SN_filter.get() or "",
+                ),
+                "HY_LV": logic.MABranchFilter(
+                    location=self.combobox_MA_HY_LV_child_loc.get(),
+                    connection=self.optionmenu_MA_child_HY_LV_conn.get(),
+                    sn_filter=self.entry_child2_SN_filter.get() or "",
+                ),
+            }
+        )
+
+    def _show_choices(self, key, choices):
+        self._set_pagination(key, chunks=choices.chunks, n_pages=choices.n_pages)
+
+    def _du_type(self):
+        return self.du_state.du_type if self.du_state is not None else None
+
+    # ------------------------------------------------------------------
+    # Loading part lists
+    # ------------------------------------------------------------------
+
+    def _refresh_pc(self, which="both"):
+        """ML/DA-DU/-PEB: reload parent and/or child choices."""
+        mode = self.operation_mode
+        parent_kind, child_kind = logic.PARENT_CHILD_KINDS[mode]
+        filters = self._pc_filters()
+        want_parent = which in ("both", "parent_only")
+        want_child = which in ("both", "child_only")
+
+        def work():
+            result = {}
+            if want_parent:
+                result["parent"] = logic.fetch_parent_choices(parent_kind, child_kind, filters)
+            if want_child:
+                result["child"] = logic.fetch_child_choices(parent_kind, child_kind, filters)
+            return result
+
+        def done(result):
+            if self.operation_mode != mode:
+                return  # the user switched modes in the meantime
+            if "parent" in result:
+                self.parent_choices = result["parent"]
+                self._show_choices("DA-par-SN", self.parent_choices)
+                if mode == MODE_ML:
+                    self.combobox_p_c_event_select(None)
+            if "child" in result:
+                self.child_choices = result["child"]
+                self._show_choices("DA-chi-SN", self.child_choices)
+                if mode in (MODE_ML, MODE_DU):
+                    self.combobox_p_c_event_select(None)
+
+        def failed():
+            if self.operation_mode != mode:
+                return
+            if want_parent:
+                self.parent_choices = logic.EMPTY_CHOICES
+                self._show_choices("DA-par-SN", self.parent_choices)
+            if want_child:
+                self.child_choices = logic.EMPTY_CHOICES
+                self._show_choices("DA-chi-SN", self.child_choices)
+
+        self._run_task(work, done, on_error=failed)
+
+    def _refresh_ft(self):
+        """DA-FT: reload FTs matching the slot requirement and filters."""
+        ft_filter = self.ft_filter
+        sn_filter = self.entry_childFT_SN_filter.get()
+        ft_conn = self.optionmenu_ft_conn.get()
+
+        def done(choices):
+            self.ft_choices = choices
+            self._show_choices("FT", choices)
+
+        self._run_task(lambda: logic.fetch_ft_choices(ft_filter, sn_filter, ft_conn), done)
+
+    def _refresh_ma(self, update="all", done_msg=None):
+        """MA: reload the requested branch(es); `done_msg` is shown afterwards."""
+        filters = self._ma_filters()
+        branches = logic.ma_branches(update)
+
+        # warn BEFORE the slow query starts
+        if logic.ma_query_is_slow(filters, update):
+            self._show_warning(
+                "You did not preselect any parts other than via their "
+                "connection status,\nthis DB query can take a significant amount "
+                "of time to finish.\n(Please consider quitting the application and "
+                "build a new query, only using connection status as the last filter "
+                "criterion.)"
+            )
+            self._pending_slow_warning = True
+        else:
+            self._clear_info()
+            self._pending_slow_warning = False
+
+        def reset_branch_state():
+            if "Module" in branches:
+                self.module_children = logic.ModuleChildren()
+            for b in branches:
+                if b in _MA_CHILD_UI:
+                    self.ma_child_relations[b] = []
+                    getattr(self, _MA_CHILD_UI[b][0]).configure(state="disabled")
+
+        def done(choices):
+            reset_branch_state()
+            self._clear_info()
+            if self._pending_slow_warning:
+                self._show_info("Slow query finished.")
+                self._pending_slow_warning = False
+            for branch, c in choices.items():
+                self.ma_choices[branch] = c
+                self._show_choices(_MA_WIDGETS[branch][0], c)
+            if done_msg:
+                self._show_info(done_msg)
+
+        def failed():
+            self._pending_slow_warning = False
+            reset_branch_state()
+            for b in branches:
+                self.ma_choices[b] = logic.EMPTY_CHOICES
+
+        self._run_task(lambda: logic.fetch_ma_choices(filters, update), done, on_error=failed)
+
+    # ------------------------------------------------------------------
+    # Operation mode
+    # ------------------------------------------------------------------
+
+    # https://stackoverflow.com/a/23944658
+    def select_operation_mode_reload(self, value):
+        """Load part information and refresh UI of given operation mode."""
+        self.operation_mode = value
+        self._update_sidebar_operation_modes(value)
+        self._reset_runtime_state()
+        self._apply_layout()
+        if value == MODE_MA:
+            self._refresh_ma()
+        elif value == MODE_ML:
+            self._set_pagination(
+                "DA-par-type",
+                chunks=logic.DU_TYPES_CHUNKED,
+                n_pages=len(logic.DU_TYPES_CHUNKED),
+            )
+            self.combobox_child_manu.grid()
+            self._show_paged_combobox("DA-chi-type", visible=False)
+            self.frame_clicked_position.grid()
+            self.label_canvas.configure(text="Interactive canvas: accepting user click")
+            self.label_combobox_parent_T.configure(text="Parent Part Type: Detector Unit")
+            self.label_combobox_child_T.configure(text="Child Part Type: Module")
+            self.label_position.configure(text="Position (derived from canvas interaction)")
+            self.position_variable.set("- automatic -")
+            self.position_entry.configure(state="disabled")
+        elif value in (MODE_DU, MODE_PEB):
+            chunks = logic.DU_TYPES_CHUNKED if value == MODE_DU else logic.PEB_TYPES_CHUNKED
+            child_kind = logic.PARENT_CHILD_KINDS[value][1]
+            self._show_paged_combobox("DA-par-type", visible=False)
+            self.combobox_child_manu.grid_remove()
+            self._set_pagination("DA-chi-type", chunks=chunks, n_pages=len(chunks))
+            if value == MODE_DU:
+                self.frame_clicked_position.grid()
+            else:
+                self.frame_clicked_position.grid_remove()
+            self.label_canvas.configure(text="Static canvas: served from database")
+            self.label_combobox_parent_T.configure(text="Parent Part Type: Detector")
+            self.label_combobox_child_T.configure(text=f"Child Part Type: {child_kind}")
+            self.label_position.configure(text="Position (type by hand)")
+            self.position_variable.set("VxLyQz")
+            self.position_entry.configure(state="normal")
+        elif value == MODE_FT:
+            self.optionmenu_slot_vessel.set("Vessel: 1")
+            self.optionmenu_slot_layer.set("Layer: 0")
+            self.optionmenu_slot_quadrant.set("Quadrant: 0")
+            self.slot_loc_DUtype_variable.set("- automatic -")
+            self.slot_loc_row_variable.set("- automatic -")
+            self.slot_loc_mod_variable.set("- automatic -")
+            self.slot_glob_row_variable.set("")
+            self.slot_glob_mod_variable.set("")
+            self._refresh_ft()
+
+        if value in logic.PARENT_CHILD_KINDS:
+            self.combobox_parent.set(PLACEHOLDER)
+            self.combobox_child.set(PLACEHOLDER)
+            self._refresh_pc("both")
+
+    # ------------------------------------------------------------------
+    # Module Assembly: writes
+    # ------------------------------------------------------------------
 
     def button_add_child_module_flex_event_click(self):
         """MA: Connection of a MF to MO."""
         chi = self.combobox_MA_MF_chi.get()
         par = self.combobox_MA_mod_par.get()
         if not self._selected_non_placeholders(
-            [chi, par],
-            "Select a Module Flex & Module from the respective lists to proceed.",
+            [chi, par], "Select a Module Flex & Module from the respective lists to proceed."
         ):
             return
-        if not self._logged_in():
+        user = self._require_user()
+        if user is None:
             return
-        chi_partID = self.possible_MF_partIDs[self.possible_MF_SNs.index(chi)]
-        par_partID = self.possible_MA_mod_par_partIDs[self.possible_MA_mod_par_SNs.index(par)]
-        part_tree = {
-            "position": "",
-            "is_record_deleted": "F",
-            "part": chi_partID,
-            "part_parent": par_partID,
-            "record_insertion_user": self._insertion_user(),
-        }
-        occupied = False
-        overwrite_confirmed = False
-        parents_of_target_MF = []
-        try:
-            parents_of_target_MF, self.last_responseText = util.get_parents(
-                chi_partID, ofKind="Module"
-            )
-            if len(parents_of_target_MF) == 0:
-                children_of_targetMod, self.last_responseText = util.get_children(
-                    par_partID, ofKind="Module Flex"
-                )
-                MF_already_occupying_target_position = ""
-                # all children found are also matching (we have no position to fill with a MO to MF relation)
-                for c in children_of_targetMod:
-                    occupied = True
-                    MF_already_occupying_target_position = c["part"]["serial_number"]
-                if occupied:
-                    overwrite_confirmed = self._confirm_by_typing(
-                        prompt=(
-                            f"This Module is already connected to (at least one) MF "
-                            f"{MF_already_occupying_target_position}.\n"
-                            + "Confirm by typing a confirmation: OVERWRITE to "
-                            "overwrite it with your selected MF:"
-                        ),
-                    )
-                    if overwrite_confirmed:
-                        # DELETION OF PREVIOUS STUFF
-                        # delete Mod -> MF relation for the MF that already connects to that Mod
-                        for c in children_of_targetMod:
-                            self.last_responseText = api.delete_information(
-                                f"/partstreedelete/{c['record_id']}/"
-                            )
-                        # POSTING NEW STUFF
-                        # connect new MF there by creating a new Mod -> MF relation
-                        self.last_responseText = api.post_information(
-                            "/partstreelist", part_tree, dryrun=False
-                        )
-                else:
-                    self.last_responseText = api.post_information(
-                        "/partstreelist", part_tree, dryrun=False
-                    )
-            else:
-                info_text = "You can not connect this MF to the selected module.\nFirst you need to delete its existing relation to a module!"
-                self._show_error(info_text, exception="")
-        except _REQUEST_EXCEPTIONS as e:
-            self.last_responseText = str(e)
-        if not self._report_api_status(expected_prefix="20"):
-            self._show_error(
-                "Parent / Child relations could not be fetched, deleted or posted to ProdDB API."
-            )
-            return
-        if len(parents_of_target_MF) == 0 and (not occupied or overwrite_confirmed):
-            info_text = "Child Module Flex added successfully to ProdDB API."
-            self._show_info(info_text)
-            self._run_with_progress(
-                self.wrap_data_ui_fetch_MA_p_c,
-                "Module Flex",
-            )
+        mf_id = self.ma_choices["Module Flex"].id_of(chi)
+        module_id = self.ma_choices["Module"].id_of(par)
+        self._run_write(
+            lambda: logic.plan_add_module_flex(mf_id, module_id, user),
+            on_done=lambda _plan: self._refresh_ma(
+                "Module Flex", done_msg="Child Module Flex added successfully to ProdDB API."
+            ),
+        )
 
-    def _add_child_hybrid_to_module(
-        self,
-        chi,
-        chi_partID,
-        par,
-        par_partID,
-        position,  # "HV" or "LV"
-        occupied_position_to_skip,  # "LV" / "HV"
-    ):
-        """Attach a hybrid to a module's HV or LV side, with overwrite confirmation.
-
-        The caller has already resolved `chi`/`par` from their respective
-        comboboxes and looked up the part IDs. Position semantics:
-          * `position` = the side we are attaching TO
-          * `occupied_position_to_skip` = the OTHER side, whose existing HY is harmless
-            and must NOT be deleted (old MO <-> HY relations had no enforced position;
-            the only safe assumption is that a HY on the opposite side does not
-            interfere with our attach).
-        """
-        if not self._logged_in():
+    def _add_child_hybrid(self, position):
+        """MA: Connection of a HY to MO on the HV or LV side."""
+        branch = f"HY_{position}"
+        chi = getattr(self, _MA_WIDGETS[branch][1]).get()
+        par = self.combobox_MA_mod_par.get()
+        if not self._selected_non_placeholders(
+            [chi, par],
+            f"Select a HY {position}-side & Module from the respective lists to proceed.",
+        ):
             return
-        part_tree = {
-            "position": position,
-            "is_record_deleted": "F",
-            "part": chi_partID,
-            "part_parent": par_partID,
-            "record_insertion_user": self._insertion_user(),
-        }
-        occupied = False
-        overwrite_confirmed = False
-        posted_new_rel = False
-        try:
-            parents_of_target_HY, self.last_responseText = util.get_parents(
-                chi_partID, ofKind="Module"
-            )
-            if len(parents_of_target_HY) == 0:
-                children_of_targetMod, self.last_responseText = util.get_children(
-                    par_partID, ofKind="Hybrid"
-                )
-                HYs_already_occupying_target_position = []
-                occupied_target_positions = []
-                Mod_HY_relations_to_delete = []
-                for c in children_of_targetMod:
-                    # old MO <-> HY relations had no enforced position attribute;
-                    # only HYs on `occupied_position_to_skip` (the opposite side) are
-                    # harmless. Empty / invalid positions count as interfering.
-                    if str(c["position"]) != occupied_position_to_skip:
-                        occupied = True
-                        occupied_target_positions.append(c["position"])
-                        HYs_already_occupying_target_position.append(c["part"]["serial_number"])
-                        Mod_HY_relations_to_delete.append(c["record_id"])
-                if occupied:
-                    overwrite_confirmed = self._confirm_by_typing(
-                        prompt=(
-                            f"This Module is already connected to the non-{occupied_position_to_skip}-side "
-                            f"HY(s) {','.join(HYs_already_occupying_target_position)}\n"
-                            f"at position(s) {','.join(occupied_target_positions)}.\n"
-                            f"Confirm by typing a confirmation: OVERWRITE to "
-                            f"overwrite ALL known non-{occupied_position_to_skip}-side "
-                            f"hybrid children of the selected parent module "
-                            f"with your selected HY:"
-                        ),
-                    )
-                    if overwrite_confirmed:
-                        # DELETION OF PREVIOUS STUFF
-                        for del_this in Mod_HY_relations_to_delete:
-                            self.last_responseText = api.delete_information(
-                                f"/partstreedelete/{del_this}/"
-                            )
-
-                        # POSTING NEW STUFF
-                        self.last_responseText = api.post_information(
-                            "/partstreelist", part_tree, dryrun=False
-                        )
-                        posted_new_rel = True
-                else:
-                    self.last_responseText = api.post_information(
-                        "/partstreelist", part_tree, dryrun=False
-                    )
-                    posted_new_rel = True
-            else:
-                info_text = "You can not connect this hybrid to the selected module.\nFirst you need to delete its existing relation to a module!"
-                self._show_error(info_text, exception="")
-        except _REQUEST_EXCEPTIONS as e:
-            self.last_responseText = str(e)
-        if not self._report_api_status(expected_prefix="20"):
-            self._show_error(
-                "Parent / Child relations could not be fetched, deleted or posted to ProdDB API."
-            )
+        user = self._require_user()
+        if user is None:
             return
-        if posted_new_rel:
-            info_text = f"Child {position}-side Hybrid added successfully to ProdDB API."
-            self._show_info(info_text)
-            self._run_with_progress(
-                self.wrap_data_ui_fetch_MA_p_c,
-                "HY_" + position,
-            )
+        hybrid_id = self.ma_choices[branch].id_of(chi)
+        module_id = self.ma_choices["Module"].id_of(par)
+        self._run_write(
+            lambda: logic.plan_add_hybrid(hybrid_id, module_id, position, user),
+            on_done=lambda _plan: self._refresh_ma(
+                branch, done_msg=f"Child {position}-side Hybrid added successfully to ProdDB API."
+            ),
+        )
 
     def button_add_child_HY_HV_event_click(self):
         """MA: Connection of a HY-HV to MO."""
-        chi = self.combobox_MA_HY_HV_chi.get()
-        par = self.combobox_MA_mod_par.get()
-        if not self._selected_non_placeholders(
-            [chi, par],
-            "Select a HY HV-side & Module from the respective lists to proceed.",
-        ):
-            return
-        if not self._logged_in():
-            return
-        self._add_child_hybrid_to_module(
-            chi=chi,
-            chi_partID=self.possible_HY_HV_partIDs[self.possible_HY_HV_SNs.index(chi)],
-            par=par,
-            par_partID=self.possible_MA_mod_par_partIDs[self.possible_MA_mod_par_SNs.index(par)],
-            position="HV",
-            occupied_position_to_skip="LV",
-        )
+        self._add_child_hybrid("HV")
 
     def button_add_child_HY_LV_event_click(self):
         """MA: Connection of a HY-LV to MO."""
-        chi = self.combobox_MA_HY_LV_chi.get()
-        par = self.combobox_MA_mod_par.get()
-        if not self._selected_non_placeholders(
-            [chi, par],
-            "Select a HY LV-side & Module from the respective lists to proceed.",
-        ):
+        self._add_child_hybrid("LV")
+
+    def _delete_parents(self, part_id, of_kind, error_msg, on_done):
+        """Delete parent relations of one part (after a login check)."""
+        if self._require_user() is None:
             return
-        if not self._logged_in():
-            return
-        self._add_child_hybrid_to_module(
-            chi=chi,
-            chi_partID=self.possible_HY_LV_partIDs[self.possible_HY_LV_SNs.index(chi)],
-            par=par,
-            par_partID=self.possible_MA_mod_par_partIDs[self.possible_MA_mod_par_SNs.index(par)],
-            position="LV",
-            occupied_position_to_skip="HV",
+        self._run_write(
+            lambda: logic.plan_delete_parents(part_id, of_kind),
+            on_done=lambda _plan: (self._clear_info(), on_done()),
+            error_msg=error_msg,
         )
 
-    def button_add_ft_event_click(self):
-        """DA-FT: Connection of a FT to Slot."""
-        chi = self.combobox_ft.get()
-        par = self.combined_slot
-        if not self._selected_non_placeholders(
-            [chi, par],
-            "Select a FT & Slot from the respective lists to proceed.",
-        ):
+    def _delete_ma_child(self, branch):
+        """Disconnect a MF / HY from its parent MO."""
+        relations = self.ma_child_relations[branch]
+        if not relations:
             return
-        if not self._logged_in():
-            return
-        chi_partID = self.possible_ft_partIDs[self.possible_ft_SNs.index(chi)]
-        for s in self.slots:
-            if str(s["part_serial_number"]) == str(par):
-                par_partID = s["part_id"]
-                connects_to_PEB_type = s["PEB_type"]
-                break
-        else:
-            self._show_error(
-                f"Slot {par} was not found in the slot table. Nothing was written to ProdDB API.",
-                exception="",
-            )
-            return
+        button_attr, label = _MA_CHILD_UI[branch]
 
-        part_tree = {
-            "position": "",
-            "is_record_deleted": "F",
-            "part": chi_partID,
-            "part_parent": par_partID,
-            "record_insertion_user": self._insertion_user(),
-        }
-        occupied_slot = False
-        overwrite_confirmed = False
-        try:
-            # allowed: chosen FT matches the generation and category that the slot requires
-            gen = self.ft_filter.split("+")[0].split("/")  # multiple generations
-            cat = self.ft_filter[-2:]  # the last two chars make the category
-            if any(gen_ in chi for gen_ in gen) and int(chi[9:11]) == int(cat):
-                children_of_targetSlot, self.last_responseText = util.get_children(
-                    par_partID, ofKind="Flex Tail"
+        def done():
+            self.ma_child_relations[branch] = []
+            getattr(self, button_attr).configure(state="disabled")
+
+        self._delete_parents(
+            relations[0]["part"]["part_id"],
+            "Module",
+            f"Existing {label} relation could not be deleted "
+            "(disconnected from module) with ProdDB API.",
+            done,
+        )
+
+    def button_delete_child_module_flex_event_click(self):
+        """Disconnect MF from its parent MO."""
+        self._delete_ma_child("Module Flex")
+
+    def button_delete_child_HY_HV_event_click(self):
+        """Disconnect HY-HV from its parent MO."""
+        self._delete_ma_child("HY_HV")
+
+    def button_delete_child_HY_LV_event_click(self):
+        """Disconnect HY-LV from its parent MO."""
+        self._delete_ma_child("HY_LV")
+
+    # ------------------------------------------------------------------
+    # Module Assembly: selection and filters
+    # ------------------------------------------------------------------
+
+    def combobox_MA_mod_event_select(self, _value=None):
+        """MA: show the children of the selected MO."""
+        self.module_children = logic.ModuleChildren()
+        sn = self.combobox_MA_mod_par.get()
+        if sn == PLACEHOLDER:
+            return
+        part_id = self.ma_choices["Module"].id_of(sn)
+        self._clear_info()
+
+        def done(children):
+            self.module_children = children
+            if children.info_text:
+                print(children.info_text)
+                self.label_info.configure(text=children.info_text)
+
+        self._run_task(lambda: logic.fetch_module_children(part_id), done)
+
+    def _select_ma_child(self, branch):
+        """MA: show the parent module of the selected MF / HY."""
+        self.ma_child_relations[branch] = []
+        sn = getattr(self, _MA_WIDGETS[branch][1]).get()
+        if sn == PLACEHOLDER:
+            return
+        part_id = self.ma_choices[branch].id_of(sn)
+        button_attr, label = _MA_CHILD_UI[branch]
+        button = getattr(self, button_attr)
+        self._clear_info()
+        button.configure(state="disabled")
+        context = f"{label} relations could not be loaded from ProdDB API."
+
+        def done(relations):
+            self.ma_child_relations[branch] = list(relations)
+            for r in relations:
+                self._show_info(
+                    f"This {label} is already connected to a module: "
+                    f"{r['part_parent']['serial_number']}."
                 )
-                FT_already_occupying_target_position = ""
-                matching_partIDs = []
-                matching_relations = []
-                for c in children_of_targetSlot:
-                    occupied_slot = True
-                    FT_already_occupying_target_position = c["part"]["serial_number"]
-                    matching_relations.append(c)
-                    matching_partIDs.append(c["part"]["part_id"])
-                    break
-                if occupied_slot:
-                    overwrite_confirmed = self._confirm_by_typing(
-                        prompt=(
-                            f"This Slot is already occupied by (at least one) FT "
-                            f"{FT_already_occupying_target_position}.\n"
-                            + "Confirm by typing a confirmation: OVERWRITE to "
-                            "overwrite it with your selected FT:"
-                        ),
-                    )
-                    if not overwrite_confirmed:
-                        # user cancelled or typed something else: leave the DB untouched
-                        info_text = (
-                            f"You can not connect this FT to the selected slot.\n"
-                            f"Slot {par} is still occupied by {FT_already_occupying_target_position}.\n"
-                            "No changes were made to the database."
-                        )
-                        self._show_warning(info_text)
-                        return
-                    # DELETION OF PREVIOUS STUFF
-                    # delete Slot -> FT relation for the FT that already occupies that Slot
-                    # the deletion of slot relations will be done as part of parent deletion
-                    # but not only that, we need to delete the already occupying FTs' parents (all of them, Slot, DU, PEB, MO)
-                    for occ_pid in matching_partIDs:
-                        self.last_responseText = util.delete_parents(occ_pid)
-                        if not self._report_api_status(expected_prefix="20"):
-                            self._show_error(
-                                "The FT already occupying this slot could not be disconnected "
-                                "from it with ProdDB API."
-                            )
-                            return
+            if relations:
+                button.configure(state="normal")
 
-                # POSTING NEW STUFF
-                # connect new FT there by creating a new Slot -> FT relation
-                self.last_responseText = api.post_information(
-                    "/partstreelist", part_tree, dryrun=False
-                )
-                # mod to connect FT to
-                mod_for_FT, self.last_responseText = util.get_children(par_partID, ofKind="Module")
-                if len(mod_for_FT) > 0:
-                    for mFT in mod_for_FT:
-                        parentMod_for_FT_partID = mFT["part"]["part_id"]
-                        part_tree = {
-                            "position": "",
-                            "is_record_deleted": "F",
-                            "part": chi_partID,
-                            "part_parent": parentMod_for_FT_partID,
-                            "record_insertion_user": self._insertion_user(),
-                        }
-                        self.last_responseText = api.post_information(
-                            "/partstreelist", part_tree, dryrun=False
-                        )
-                        # the DU this FT will connect to
-                        mod_in_DU, self.last_responseText = util.get_parents(
-                            parentMod_for_FT_partID, ofKind="Detector Unit"
-                        )
-                        if len(mod_in_DU) > 0:
-                            for du_rel in mod_in_DU:
-                                part_tree = {
-                                    "position": du_rel["position"],
-                                    "is_record_deleted": "F",
-                                    "part": chi_partID,
-                                    "part_parent": du_rel["part_parent"]["part_id"],
-                                    "record_insertion_user": self._insertion_user(),
-                                }
-                                self.last_responseText = api.post_information(
-                                    "/partstreelist", part_tree, dryrun=False
-                                )
-                            # the PEB this FT will connect to
-                            (
-                                all_PEB_childs_of_mainDet,
-                                self.last_responseText,
-                            ) = util.get_children(data.partID_parent_Detector, ofKind="PEB")
-                            found_PEB_for_FT = False
-                            for peb_rel in all_PEB_childs_of_mainDet:
-                                if str(peb_rel["position"]) == f"V{par[1]}L{par[4]}Q{par[7]}":
-                                    # it's for the correct quadrant
-                                    if str(connects_to_PEB_type) == str(
-                                        peb_rel["part"]["serial_number"][9:11]
-                                    ):
-                                        # it's also correct type of PEB sitting there
-                                        # so we can connect the FT to this PEB
-                                        found_PEB_for_FT = True
-                                        part_tree = {
-                                            "position": peb_rel["position"],
-                                            "is_record_deleted": "F",
-                                            "part": chi_partID,
-                                            "part_parent": peb_rel["part"]["part_id"],
-                                            "record_insertion_user": self._insertion_user(),
-                                        }
-                                        self.last_responseText = api.post_information(
-                                            "/partstreelist",
-                                            part_tree,
-                                            dryrun=False,
-                                        )
-                                        break
-                            if not found_PEB_for_FT:
-                                info_text = "You can not connect this FT to the selected slot.\nThere is no PEB on the cooling plate!"
-                                self._show_error(info_text, exception="")
-                        else:
-                            info_text = "You can not connect this FT to the selected slot.\nThere is no detector unit on the cooling plate!"
-                            self._show_error(info_text, exception="")
-                else:
-                    info_text = "You can not connect this FT to the selected slot.\nThere is no module occupying this slot!"
-                    self._show_error(info_text, exception="")
-            else:
-                info_text = "You can not connect this FT to the selected slot.\nCheck the FT generation and FT category requirements!"
-                self._show_error(info_text, exception="")
-        except _REQUEST_EXCEPTIONS as e:
-            self.last_responseText = str(e)
-        if not self._report_api_status(expected_prefix="20"):
-            self._show_error(
-                "Parent / Child relations could not be fetched, deleted or posted to ProdDB API."
-            )
-            return
+        self._run_task(lambda: logic.fetch_module_parent(part_id, context), done)
 
-        self.combobox_ft.set("- Select -")
-        self.this_FT_relations_SLOT = []
-        self._run_with_progress(self.fetch_ft)
+    def combobox_MA_MF_event_select(self, _value=None):
+        self._select_ma_child("Module Flex")
+
+    def combobox_MA_HY_HV_event_select(self, _value=None):
+        self._select_ma_child("HY_HV")
+
+    def combobox_MA_HY_LV_event_select(self, _value=None):
+        self._select_ma_child("HY_LV")
+
+    def change_MA_parent_Mod_filter_event(self, _value=None):
+        """MA: Reload possible parent MO given their user selections."""
+        self._refresh_ma("Module")
+
+    def change_MA_child_MF_filter_event(self, _value=None):
+        self._refresh_ma("Module Flex")
+
+    def change_MA_child_HY_HV_filter_event(self, _value=None):
+        self._refresh_ma("HY_HV")
+
+    def change_MA_child_HY_LV_filter_event(self, _value=None):
+        self._refresh_ma("HY_LV")
+
+    # ------------------------------------------------------------------
+    # Module Loading / Detector Assembly DU / PEB
+    # ------------------------------------------------------------------
 
     def button_add_event_click(self):
-        """ML/MA-DU/-PEB: Connection of a child to parent at a position."""
+        """ML/DA-DU/-PEB: Connection of a child to parent at a position."""
         chi = self.combobox_child.get()
         par = self.combobox_parent.get()
         pos = self.position_entry.get()
@@ -2214,272 +2190,314 @@ class App(customtkinter.CTk):
             "Select a child & parent from the respective lists and a position to proceed.",
         ):
             return
-        if not self._logged_in():
+        user = self._require_user()
+        if user is None:
             return
-        chi_partID = self.possible_children_partIDs[self.possible_children_SNs.index(chi)]
-        par_partID = self.possible_parents_partIDs[self.possible_parents_SNs.index(par)]
-        part_tree = {
-            "position": pos,
-            "is_record_deleted": "F",
-            "part": chi_partID,
-            "part_parent": par_partID,
-            "record_insertion_user": self._insertion_user(),
-        }
-        allowed_VLQ = False
-        occupied_VLQ = False
-        overwrite_confirmed = False
-        try:
-            if self.operation_mode == "Module Loading":
-                self.last_responseText = api.post_information(
-                    "/partstreelist", part_tree, dryrun=False
+        chi_id = self.child_choices.id_of(chi)
+        par_id = self.parent_choices.id_of(par)
+        mode = self.operation_mode
+
+        if mode == MODE_ML:
+
+            def module_loaded(_plan):
+                self.du_state = None
+                self._load_du(chi, par)
+
+            self._run_write(
+                lambda: logic.plan_load_module(chi_id, par_id, pos, user),
+                on_done=module_loaded,
+            )
+        elif mode == MODE_DU:
+            du_type = self._du_type()
+            slots = self.slots
+
+            def du_placed(plan):
+                self.canvas.itemconfig(self.duAlreadyPlacedText, text=f"Now placed at:\n{pos}")
+                self._rewire_slots(plan.rewire_vlq, user)
+
+            self._run_write(
+                lambda: logic.plan_place_du(chi_id, par_id, pos, du_type, user, slots),
+                on_done=du_placed,
+            )
+        elif mode == MODE_PEB:
+            peb_type = self.peb_type
+            self._run_write(lambda: logic.plan_place_peb(chi_id, par_id, pos, peb_type, user))
+
+    def _rewire_slots(self, vlq, user):
+        """After placing a DU: connect its modules to the slots at the new position."""
+        if self.du_state is None or not self.du_state.du_module_relations:
+            return
+        relations = list(self.du_state.du_module_relations)
+        du_type = self.du_state.du_type
+        slots = self.slots
+        self._run_write(
+            lambda: logic.plan_slot_rewiring(relations, slots, vlq, du_type, user),
+            error_msg="Parent / Child relation could not be patched to ProdDB API.",
+        )
+
+    def button_delete_clicked_event_click(self):
+        """Deletes all parents (any kind) of the clicked MO, reload UI."""
+        if not self.clicked_module:
+            return
+        self._delete_parents(
+            self.clicked_module["part"]["part_id"],
+            "all",
+            "Existing module relation could not be deleted (unloaded) with ProdDB API.",
+            lambda: self.combobox_p_c_event_select(None),
+        )
+
+    def combobox_p_c_event_select(self, _value=None):
+        """ML/DA-DU/-PEB: Refresh selected part info and UI."""
+        self.du_state = None
+        self.peb_type = None
+        self._reset_clicked_module()
+        self.canvas.delete("all")
+        parent_sn = self.combobox_parent.get()
+        child_sn = self.combobox_child.get()
+        if self.operation_mode == MODE_ML and parent_sn != PLACEHOLDER:
+            self._load_du(child_sn, parent_sn)
+        elif self.operation_mode == MODE_DU and child_sn != PLACEHOLDER:
+            self._load_du(child_sn, parent_sn)
+        elif self.operation_mode == MODE_PEB and child_sn != PLACEHOLDER:
+            self._load_peb(child_sn)
+
+    def _load_du(self, child_sn, parent_sn):
+        """Fetch the DU (and in ML the module to load) and draw it."""
+        mode = self.operation_mode
+        if mode == MODE_ML:
+            du_sn = parent_sn
+            du_id = self.parent_choices.id_of(du_sn)
+            module_id = self.child_choices.id_of(child_sn) if child_sn != PLACEHOLDER else None
+        else:
+            du_sn = child_sn
+            du_id = self.child_choices.id_of(du_sn)
+            module_id = None
+
+        def done(state):
+            if self.operation_mode != mode:
+                return
+            self.du_state = state
+            self._draw_du(du_sn)
+
+        self._run_task(lambda: logic.fetch_du_state(du_sn, du_id, module_id), done)
+
+    def _draw_du(self, du_sn):
+        """Draw self.du_state on the canvas."""
+        self.canvas.delete("all")
+        self.duAlreadyPlacedText = self.canvas.create_text(
+            380, 525, text="", anchor="nw", fill=GUI_CONFIG.fillColor_SU_Text
+        )
+        state = self.du_state
+        if state is None or state.du_type is None:
+            self._show_warning("Detector Unit type could not be retrieved from DU SN.")
+            return
+        self._clear_info()
+        text_color = GUI_CONFIG.fillColor_SU_Text
+        self.canvas.create_rectangle(40, 40, 360, 540, fill=GUI_CONFIG.fillColor_SU)
+        used = state.used_positions
+        for slot in state.slots:
+            self._redraw_slot(slot, occupied=str(slot["slot"]) in used, under_mouse=False)
+        self.canvas.create_text(
+            140, 475, text=state.du_type, anchor="nw", font=("Arial", 50), fill=text_color
+        )
+        self.canvas.create_text(145, 20, text="Connector side", anchor="nw", fill=text_color)
+        self.canvas.create_text(145, 545, text="Capacitor side", anchor="nw", fill=text_color)
+        if "FI10" in du_sn:
+            self.canvas.create_text(
+                360, 290, text="Connector side", anchor="nw", fill=text_color, angle=90
+            )
+            self.canvas.create_text(
+                20, 290, text="Capacitor side", anchor="nw", fill=text_color, angle=90
+            )
+        if state.fully_loaded:
+            self.canvas.create_text(380, 475, text="Fully loaded DU", anchor="nw", fill=text_color)
+        for r in state.detector_placements:
+            # this DU was already placed somewhere in the detector
+            self.duAlreadyPlacedText = self.canvas.create_text(
+                380,
+                525,
+                text=f"Already placed at:\n{r['position']}",
+                anchor="nw",
+                fill=text_color,
+            )
+
+    def _load_peb(self, child_sn):
+        peb_id = self.child_choices.id_of(child_sn)
+        self._clear_info()
+
+        def done(result):
+            peb_type, placements = result
+            if peb_type is None:
+                self._show_warning("PEB type could not be retrieved from PEB SN.")
+                return
+            self.peb_type = peb_type
+            for r in placements:
+                self._show_info(
+                    f"This PEB is already mounted to the parent detector, at {r['position']}."
                 )
-                self.displayedDUtype = "None"
-                self.interlockSlots = []
-                self.this_DU_relations_MODULE = []
-                self.this_MODULE_relations_DU = []
-                self.this_MODULE_relations_SLOT = []
-                self.possible_parents = []
-                self.possible_children = []
-                self.partstree = None
-                self._run_with_progress(self.fetch_loaded_DU_and_display, chi, par)
-            elif self.operation_mode == "Detector Assembly (CERN): DU":
-                attribute_Vessel = pos.split("V").pop().split("L")[0]
-                if attribute_Vessel not in ["1", "2", "M", "D"]:
-                    info_text = f"You can not load to this vessel.\nVessel attribute only accepts 1, 2, M, or D, but you selected {attribute_Vessel}!"
-                    self._show_error(info_text, exception="")
-                else:
-                    attribute_Layer = pos.split("L").pop().split("Q")[0]
-                    if attribute_Layer not in ["0", "1", "2", "3"]:
-                        info_text = f"You can not load to this layer.\nLayer attribute only accepts 0, 1, 2, or 3, but you selected {attribute_Layer}!"
-                        self._show_error(info_text, exception="")
-                    else:
-                        if attribute_Layer == "0" or attribute_Layer == "3":
-                            allowed_type = "F"
-                            not_allowed_type = "B"
-                        else:  # elif attribute_Layer == '1' or attribute_Layer == '2':
-                            allowed_type = "B"
-                            not_allowed_type = "F"
-                        if self.displayedDUtype == "None":
-                            self._show_error(
-                                "The selected DU has no resolved type, so it cannot be "
-                                "placed in a layer. Nothing was written to ProdDB API.",
-                                exception="",
-                            )
-                            return
-                        if self.displayedDUtype[0] == not_allowed_type:
-                            info_text = f"You can not load this DU to this layer.\nLayer {attribute_Layer} only accepts {allowed_type} DUs, but you selected a {self.displayedDUtype[0]} DU!"
-                            self._show_error(info_text, exception="")
-                        else:
-                            attribute_Quadrant = pos.split("Q").pop()
-                            if attribute_Quadrant not in ["0", "1", "2", "3"]:
-                                info_text = f"You can not load to this quadrant.\nQuadrant attribute only accepts 0, 1, 2, or 3, but you selected {attribute_Quadrant}!"
-                                self._show_error(info_text, exception="")
-                            else:
-                                allowed_VLQ = True
-                                # make sure to only check for DU children KoP, nothing else
-                                (
-                                    children_of_targetDetector,
-                                    self.last_responseText,
-                                ) = util.get_children(par_partID, ofKind="Detector Unit")
-                                DU_already_occupying_target_position = ""
-                                matching_relations = []
-                                for c in children_of_targetDetector:
-                                    # position of Det child is the same as the desired one, and DU type of desired DU is same as the one that already occupies the spot:
-                                    if (
-                                        str(c["position"]) == pos
-                                        and self.displayedDUtype in c["part"]["serial_number"]
-                                    ):
-                                        occupied_VLQ = True
-                                        DU_already_occupying_target_position = c["part"][
-                                            "serial_number"
-                                        ]
-                                        matching_relations.append(c)
-                                        break
-                                if occupied_VLQ:
-                                    overwrite_confirmed = self._confirm_by_typing(
-                                        prompt=(
-                                            f"This Vessel Layer Quadrant is already occupied by (at least one) "
-                                            f"DU {DU_already_occupying_target_position}.\n"
-                                            + "Confirm by typing the desired Vessel Layer Quadrant (VxLyQz) "
-                                            "again to overwrite it with your selected DU:"
-                                        ),
-                                        expected=pos,
-                                    )
-                                    if not overwrite_confirmed:
-                                        self._show_warning(
-                                            f"DU {DU_already_occupying_target_position} stays at "
-                                            f"{pos}; nothing was written to ProdDB API."
-                                        )
-                                        return
-                                    if overwrite_confirmed:
-                                        # DELETION OF PREVIOUS STUFF
-                                        # delete Det -> DU relation for the DUs that already occupy that VLQ
-                                        for c in matching_relations:
-                                            self.last_responseText = api.delete_information(
-                                                f"/partstreedelete/{c['record_id']}/"
-                                            )
-                                            # get children modules of the DU that previously occupied the VLQ
-                                            (
-                                                affected_previous_modules,
-                                                self.last_responseText,
-                                            ) = util.get_children(
-                                                c["part"]["part_id"], ofKind="Module"
-                                            )
-                                            # the parent slots of modules of the DU that previously occupied the VLQ
-                                            for a in affected_previous_modules:
-                                                (
-                                                    affected_parents_of_children,
-                                                    self.last_responseText,
-                                                ) = util.get_parents(
-                                                    a["part"]["part_id"], ofKind="Slot"
-                                                )
-                                                for p in affected_parents_of_children:
-                                                    # delete those Slot -> Mod relations
-                                                    self.last_responseText = api.delete_information(
-                                                        f"/partstreedelete/{p['record_id']}/"
-                                                    )
-                                        # POSTING NEW STUFF
-                                        # place new DU at this position by creating a new Det -> DU relation
-                                        self.last_responseText = api.post_information(
-                                            "/partstreelist", part_tree, dryrun=False
-                                        )
-                                        self.canvas.itemconfig(
-                                            self.duAlreadyPlacedText,
-                                            text=f"Now placed at:\n{pos}",
-                                        )
-                                else:
-                                    self.last_responseText = api.post_information(
-                                        "/partstreelist", part_tree, dryrun=False
-                                    )
-                                    self.canvas.itemconfig(
-                                        self.duAlreadyPlacedText,
-                                        text=f"Now placed at:\n{pos}",
-                                    )
-            elif self.operation_mode == "Detector Assembly (CERN): PEB":
-                attribute_Vessel = pos.split("V").pop().split("L")[0]
-                if attribute_Vessel not in ["1", "2", "M", "D"]:
-                    info_text = f"You can not load to this vessel.\nVessel attribute only accepts 1, 2, M, or D, but you selected {attribute_Vessel}!"
-                    self._show_error(info_text, exception="")
-                else:
-                    if attribute_Vessel in ["D"] and self.displayed_PEB_type != "1F":
-                        info_text = f"You can not load to this vessel (demonstrator).\nDemonstratorV1 only accepts PEB type 1F, but you selected a PEB of type {self.displayed_PEB_type}!"
-                        self._show_error(info_text, exception="")
-                    else:
-                        attribute_Layer = pos.split("L").pop().split("Q")[0]
-                        if attribute_Layer not in ["0", "1", "2", "3"]:
-                            info_text = f"You can not load to this layer.\nLayer attribute only accepts 0, 1, 2, or 3, but you selected {attribute_Layer}!"
-                            self._show_error(info_text, exception="")
-                        else:
-                            if attribute_Layer == "0" or attribute_Layer == "3":
-                                allowed_types = data.F_PEBs
-                                not_allowed_type = "3B"
-                            else:  # elif attribute_Layer == '1' or attribute_Layer == '2':
-                                allowed_types = data.B_PEBs
-                                not_allowed_type = "3F"
-                            if self.displayed_PEB_type == "None":
-                                self._show_error(
-                                    "The selected PEB has no resolved type, so it cannot be "
-                                    "placed in a layer. Nothing was written to ProdDB API.",
-                                    exception="",
-                                )
-                                return
-                            if self.displayed_PEB_type == not_allowed_type:
-                                info_text = f"You can not load this PEB to this layer.\nLayer {attribute_Layer} only accepts {allowed_types} PEBs, but you selected a {self.displayed_PEB_type} PEB!"
-                                self._show_error(info_text, exception="")
-                            else:
-                                attribute_Quadrant = pos.split("Q").pop()
-                                if attribute_Quadrant not in [
-                                    "0",
-                                    "1",
-                                    "2",
-                                    "3",
-                                ]:
-                                    info_text = f"You can not load to this quadrant.\nQuadrant attribute only accepts 0, 1, 2, or 3, but you selected {attribute_Quadrant}!"
-                                    self._show_error(info_text, exception="")
-                                else:
-                                    allowed_VLQ = True
-                                    # make sure to only check for PEB children KoP, nothing else
-                                    (
-                                        children_of_targetDetector,
-                                        self.last_responseText,
-                                    ) = util.get_children(par_partID, ofKind="PEB")
-                                    PEB_already_occupying_target_position = ""
-                                    matching_relations = []
-                                    for c in children_of_targetDetector:
-                                        # position of Det child is the same as the desired one, and PEB type of desired PEB is same as the one that already occupies the spot:
-                                        if str(c["position"]) == pos:
-                                            if (
-                                                self.displayed_PEB_type
-                                                in c["part"]["serial_number"]
-                                            ):
-                                                occupied_VLQ = True
-                                                PEB_already_occupying_target_position = c["part"][
-                                                    "serial_number"
-                                                ]
-                                                matching_relations.append(c)
-                                                break
-                                    if occupied_VLQ:
-                                        overwrite_confirmed = self._confirm_by_typing(
-                                            prompt=(
-                                                f"This Vessel Layer Quadrant is already occupied by (at least one) "
-                                                f"PEB {PEB_already_occupying_target_position}.\n"
-                                                + "Confirm by typing the desired Vessel Layer Quadrant (VxLyQz) "
-                                                "again to overwrite it with your selected PEB:"
-                                            ),
-                                            expected=pos,
-                                        )
-                                        if overwrite_confirmed:
-                                            # DELETION OF PREVIOUS STUFF
-                                            # delete Det -> PEB relation for the PEB that already occupies that VLQ
-                                            for c in matching_relations:
-                                                self.last_responseText = api.delete_information(
-                                                    f"/partstreedelete/{c['record_id']}/"
-                                                )
-                                            # POSTING NEW STUFF
-                                            # place new PEB at this position by creating a new Det -> PEB relation
-                                            self.last_responseText = api.post_information(
-                                                "/partstreelist",
-                                                part_tree,
-                                                dryrun=False,
-                                            )
-                                        else:
-                                            self._show_warning(
-                                                f"PEB {PEB_already_occupying_target_position} stays at "
-                                                f"{pos}; nothing was written to ProdDB API."
-                                            )
-                                            return
-                                    else:
-                                        self.last_responseText = api.post_information(
-                                            "/partstreelist", part_tree, dryrun=False
-                                        )
-        except _REQUEST_EXCEPTIONS as e:
-            self.last_responseText = str(e)
-        if not self._report_api_status(expected_prefix="20"):
+
+        self._run_task(lambda: logic.fetch_peb_state(child_sn, peb_id), done)
+
+    def button_onclick_event_filter_child_SN(self, childIdentifier="Module Flex"):
+        """Load possible parts after hitting child SN filter."""
+        if self.operation_mode == MODE_MA:
+            getattr(self, _MA_WIDGETS[childIdentifier][1]).set(PLACEHOLDER)
+            self._refresh_ma(childIdentifier)
+        elif self.operation_mode == MODE_FT:
+            self.combobox_ft.set(PLACEHOLDER)
+            self._refresh_ft()
+        else:
+            self.combobox_child.set(PLACEHOLDER)
+            self._refresh_pc("child_only")
+
+    def button_onclick_event_filter_parent_SN(self, parentIdentifier="Module"):
+        """Load possible parts after hitting parent SN filter."""
+        if self.operation_mode == MODE_MA:
+            self.combobox_MA_mod_par.set(PLACEHOLDER)
+            self._refresh_ma(parentIdentifier)
+
+    def change_child_conn_event(self, _value=None):
+        """ML/DA-DU/-PEB: Reload possible children given their connectivity status."""
+        self.combobox_child.set(PLACEHOLDER)
+        self._refresh_pc("child_only")
+
+    def combobox_child_manu_event(self, _value=None):
+        """ML: Reload possible children given their manufacturer."""
+        self.combobox_child.set(PLACEHOLDER)
+        self._refresh_pc("child_only")
+
+    def combobox_par_type_event_select(self, _value=None):
+        """ML: Refresh possible parents given the selected DU type."""
+        self.combobox_parent.set(PLACEHOLDER)
+        self._refresh_pc("parent_only")
+
+    def combobox_chi_type_event_select(self, _value=None):
+        """DA-DU/-PEB: Refresh possible children given the selected DU / PEB type."""
+        self.combobox_child.set(PLACEHOLDER)
+        if self.operation_mode in (MODE_DU, MODE_PEB):
+            self._refresh_pc("child_only")
+
+    # ------------------------------------------------------------------
+    # Detector Assembly FT
+    # ------------------------------------------------------------------
+
+    def button_find_slot_event_click(self):
+        """Find slot & load possible matching FTs given the filter."""
+        self._clear_info()
+        vessel = self.optionmenu_slot_vessel.get()[-1]
+        self.ft_filter = ""
+        self.combined_slot = logic.combined_slot_sn(
+            vessel,
+            self.optionmenu_slot_layer.get()[-1],
+            self.optionmenu_slot_quadrant.get()[-1],
+            self.slot_glob_row_entry.get(),
+            self.slot_glob_mod_entry.get(),
+        )
+        self.ft_slot_relations = []
+        self.ft_choices = logic.EMPTY_CHOICES
+        self.combobox_ft.configure(values=[])
+        self.combobox_ft.set(PLACEHOLDER)
+
+        slot = logic.find_slot(self.slots, self.combined_slot)
+        if slot is None:
             self._show_error(
-                "Parent / Child relations could not be fetched, deleted or posted to ProdDB API."
+                "Your combination of Vessel, Layer, Quadrant, Global Row & Module "
+                "does not exist in the slot table."
             )
             return
+        self.slot_loc_DUtype_variable.set(slot["SU_type"])
+        self.slot_loc_row_variable.set(slot["SU_Row"])
+        self.slot_loc_mod_variable.set(slot["SU_Module"])
+        req = logic.ft_requirement_for_slot(slot, vessel)
+        if req.generation_label is not None:
+            self.label_ft_gen_output.configure(text=req.generation_label)
+            self.ft_filter = req.ft_filter
+        self.label_ft_type_output.configure(text=req.type_label)
+        self._refresh_ft()
 
-        if (
-            self.operation_mode == "Detector Assembly (CERN): DU"
-            and allowed_VLQ
-            and ((occupied_VLQ and overwrite_confirmed) or not occupied_VLQ)
+    def button_add_ft_event_click(self):
+        """DA-FT: Connection of a FT to Slot."""
+        chi = self.combobox_ft.get()
+        par = self.combined_slot
+        if not self._selected_non_placeholders(
+            [chi, par], "Select a FT & Slot from the respective lists to proceed."
         ):
-            # find all existing relations between this DU and its Modules, those are propagated to create new Slot -> Module relations
-            self._run_with_progress(
-                self.delete_old_and_post_new_slots_for_loaded_modules,
-                attribute_Vessel,
-                attribute_Layer,
-                attribute_Quadrant,
+            return
+        user = self._require_user()
+        if user is None:
+            return
+        slot = logic.find_slot(self.slots, par)
+        if slot is None:
+            self._show_error(
+                f"Slot {par} was not found in the slot table. Nothing was written to ProdDB API."
             )
+            return
+        ft_id = self.ft_choices.id_of(chi)
+        ft_filter = self.ft_filter
 
-    # Combobox page selection by pressing a button to go left or right (previous page / next page)
+        def ft_added(_plan):
+            self.combobox_ft.set(PLACEHOLDER)
+            self.ft_slot_relations = []
+            self._refresh_ft()
+
+        self._run_write(
+            lambda: logic.plan_add_ft(chi, ft_id, slot, ft_filter, user),
+            on_done=ft_added,
+            success_msg=f"FT {chi} connected to slot {par} in ProdDB API.",
+        )
+
+    def button_delete_connected_ft_event_click(self):
+        """Deletes all parents (any kind) of the selected FT."""
+        if not self.ft_slot_relations:
+            return
+
+        def done():
+            self.ft_slot_relations = []
+            self.button_delete_connected_ft.configure(state="disabled")
+
+        self._delete_parents(
+            self.ft_slot_relations[0]["part"]["part_id"],
+            "all",
+            "Existing FT relation could not be deleted (disconnected from slot) with ProdDB API.",
+            done,
+        )
+
+    def combobox_ft_event_select(self, _value=None):
+        """DA-FT: show the slot the selected FT is connected to."""
+        self.ft_slot_relations = []
+        sn = self.combobox_ft.get()
+        if sn == PLACEHOLDER:
+            return
+        ft_id = self.ft_choices.id_of(sn)
+        self._clear_info()
+        self.button_delete_connected_ft.configure(state="disabled")
+
+        def done(relations):
+            self.ft_slot_relations = list(relations)
+            for r in relations:
+                self._show_info(
+                    f"This FT is already connected to a slot: {r['part_parent']['serial_number']}."
+                )
+            if relations:
+                self.button_delete_connected_ft.configure(state="normal")
+
+        self._run_task(lambda: logic.fetch_ft_slot_relations(ft_id), done)
+
+    def change_ft_conn_event(self, _value=None):
+        """Reload possible FTs given their connectivity status."""
+        self._refresh_ft()
+
+    def change_slot_selection_event(self, _value=None):
+        """DA-FT: the slot menus only feed button_find_slot_event_click."""
+        self.combined_slot = ""
+        self.combobox_ft.set(PLACEHOLDER)
+
+    # ------------------------------------------------------------------
+    # Pagination
+    # ------------------------------------------------------------------
+
     def button_combobox_paginationButton_click(self, key: str, direction: str):
-        """Advance the paginated combobox identified by `key` by one page.
-
-        All per-combobox state lives in self.paged_comboboxes[key], so this
-        handler has no per-key branches.
-        """
+        """Advance the paginated combobox identified by `key` by one page."""
         state = self.paged_comboboxes[key]
         shown = state["shown_page"]
         n_pages = state["n_pages"]
@@ -2498,415 +2516,114 @@ class App(customtkinter.CTk):
         state["page_label"].configure(text=f"page {shown}/{n_pages}")
 
         cb = state["combobox"]
-        chunks = state["chunks"]
         if n_pages > 0:
-            cb.configure(values=chunks[shown - 1])
+            cb.configure(values=state["chunks"][shown - 1])
         else:
             cb.configure(values=[])
-            cb.set("- Select -")
+            cb.set(PLACEHOLDER)
 
-    def _delete_single_part_parents(self, part_id, error_msg, ofKind="all"):
-        """Delete parent relations for a single part. Returns True on success."""
-        if not self._logged_in():
-            return False
-        try:
-            self.last_responseText = util.delete_parents(part_id, ofKind=ofKind)
-        except _REQUEST_EXCEPTIONS as e:
-            self.last_responseText = str(e)
-        if not self._report_api_status(expected_prefix="20"):
-            self._show_error(error_msg)
-            return False
-        self.label_info.configure(text=" ")
-        return True
+    # ------------------------------------------------------------------
+    # Inspect buttons (open the part page in the browser)
+    # ------------------------------------------------------------------
 
-    def button_delete_connected_ft_event_click(self):
-        """Deletes all parents (any kind) of the selected FT.
+    @staticmethod
+    def _open_part(part_id):
+        util.open_webbrowser_with_url(f"/viewparts/{part_id}")
 
-        Multiple slot parents of the FT => just delete all parents inclusively.
-        This is possible because even for the list of relations having len>1, the
-        children will all be the same = the selected FT with at least 1 slot parent.
-        """
-        if len(self.this_FT_relations_SLOT) == 0:
-            return
-        if not self._delete_single_part_parents(
-            part_id=self.this_FT_relations_SLOT[0]["part"]["part_id"],
-            error_msg=(
-                "Existing FT relation could not be deleted "
-                "(disconnected from slot) with ProdDB API."
-            ),
-        ):
-            return
-        self.this_FT_relations_SLOT.clear()
-        self.button_delete_connected_ft.configure(state="disabled")
-
-    def button_delete_clicked_event_click(self):
-        """Deletes all parents (any kind) of the selected MO, reload UI."""
-        if len(self.clicked_module) == 0:
-            return
-        if not self._delete_single_part_parents(
-            part_id=self.clicked_module["part"]["part_id"],
-            error_msg=("Existing module relation could not be deleted (unloaded) with ProdDB API."),
-        ):
-            return
-        # reload DU etc.
-        self.displayedDUtype = "None"
-        self.interlockSlots = []
-        self.this_DU_relations_MODULE = []
-        self.this_MODULE_relations_DU = []
-        self.this_MODULE_relations_SLOT = []
-        self.possible_parents = []
-        self.possible_children = []
-        self.partstree = None
-        self.clicked_module = []
-        self.button_inspect_clicked.configure(text="INSPECT CLICKED MODULE")
-        self.button_inspect_clicked.configure(state="disabled")
-        self.button_delete_clicked.configure(text="UNLOAD CLICKED MODULE")
-        self.button_delete_clicked.configure(state="disabled")
-        parentSNIn = self.combobox_parent.get()
-        childSNIn = self.combobox_child.get()
-        self._run_with_progress(self.fetch_loaded_DU_and_display, childSNIn, parentSNIn)
-
-    def button_delete_child_module_flex_event_click(self):
-        """Disconnect MF from its parent MO."""
-        if len(self.this_MF_relations_MOD) == 0:
-            return
-        if not self._delete_single_part_parents(
-            part_id=self.this_MF_relations_MOD[0]["part"]["part_id"],
-            error_msg=(
-                "Existing MF relation could not be deleted "
-                "(disconnected from module) with ProdDB API."
-            ),
-            ofKind="Module",
-        ):
-            return
-        self.this_MF_relations_MOD.clear()
-        self.button_delete_child_MF.configure(state="disabled")
-
-    def button_delete_child_HY_HV_event_click(self):
-        """Disconnect HY-HV from its parent MO."""
-        if len(self.this_HY_HV_relations_MOD) == 0:
-            return
-        if not self._delete_single_part_parents(
-            part_id=self.this_HY_HV_relations_MOD[0]["part"]["part_id"],
-            error_msg=(
-                "Existing HY HV-side relation could not be deleted "
-                "(disconnected from module) with ProdDB API."
-            ),
-            ofKind="Module",
-        ):
-            return
-        self.this_HY_HV_relations_MOD.clear()
-        self.button_delete_child_HY_HV.configure(state="disabled")
-
-    def button_delete_child_HY_LV_event_click(self):
-        """Disconnect HY-LV from its parent MO."""
-        if len(self.this_HY_LV_relations_MOD) == 0:
-            return
-        if not self._delete_single_part_parents(
-            part_id=self.this_HY_LV_relations_MOD[0]["part"]["part_id"],
-            error_msg=(
-                "Existing HY LV-side relation could not be deleted "
-                "(disconnected from module) with ProdDB API."
-            ),
-            ofKind="Module",
-        ):
-            return
-        self.this_HY_LV_relations_MOD.clear()
-        self.button_delete_child_HY_LV.configure(state="disabled")
-
-    def button_onclick_event_filter_child_SN(self, childIdentifier="Module Flex"):
-        """Load possible parts after hitting child SN filter."""
-        if self.operation_mode == "Module Assembly":
-            if childIdentifier == "Module Flex":
-                self.combobox_MA_MF_chi.set("- Select -")
-            elif childIdentifier == "HY_HV":
-                self.combobox_MA_HY_HV_chi.set("- Select -")
-            elif childIdentifier == "HY_LV":
-                self.combobox_MA_HY_LV_chi.set("- Select -")
-            self._run_with_progress(self.wrap_data_ui_fetch_MA_p_c, childIdentifier)
-        elif self.operation_mode == "Detector Assembly (CERN): FT":
-            self.combobox_ft.set("- Select -")
-            self._run_with_progress(self.fetch_ft)
-        else:
-            self.combobox_child.set("- Select -")
-            if self.operation_mode == "Module Loading":
-                self._run_with_progress(self.fetch_p_c, "Detector Unit", "Module", "child_only")
-            elif self.operation_mode == "Detector Assembly (CERN): DU":
-                self._run_with_progress(self.fetch_p_c, "Detector", "Detector Unit", "child_only")
-            elif self.operation_mode == "Detector Assembly (CERN): PEB":
-                self._run_with_progress(self.fetch_p_c, "Detector", "PEB", "child_only")
-
-    def button_onclick_event_filter_parent_SN(self, parentIdentifier="Module"):
-        """Load possible parts after hitting parent SN filter."""
-        if self.operation_mode == "Module Assembly":
-            self.combobox_MA_mod_par.set("- Select -")
-            self._run_with_progress(self.wrap_data_ui_fetch_MA_p_c, parentIdentifier)
-
-    def button_find_slot_event_click(self):
-        """Find slot & load possible matching FTs given the filter."""
-        self.label_info.configure(text=" ")
-        ve = self.optionmenu_slot_vessel.get()[-1]
-        la = self.optionmenu_slot_layer.get()[-1]
-        qu = self.optionmenu_slot_quadrant.get()[-1]
-        ro = self.slot_glob_row_entry.get()
-        mo = self.slot_glob_mod_entry.get()
-        self.ft_filter = ""
-
-        self.combined_slot = f"V{ve}:L{la}:Q{qu}:R{ro}:M{mo}"
-        self.this_SLOT_relations_FT = []
-        self.this_FT_relations_SLOT = []
-        self.possible_ft = []
-        self.combobox_ft.configure(values=[])
-        self.combobox_ft.set("- Select -")
-
-        for s in self.slots:
-            if s["part_serial_number"] == self.combined_slot:
-                self.slot_loc_DUtype_variable.set(s["SU_type"])
-                self.slot_loc_row_variable.set(s["SU_Row"])
-                self.slot_loc_mod_variable.set(s["SU_Module"])
-                if ve == "D":
-                    if s["PEB_type"] == "1F":
-                        # demonstrator V1 (PEB 1F)
-                        # demo V1 (PEB 1F): 20WFTC11F/20WFTS11F/20WFTG11F (old order cat 01--36),
-                        # 20WFTG12F (new order cat 37--57)
-                        self.label_ft_gen_output.configure(
-                            text="20WFTC11F/20WFTS11F/20WFTG11F (old order cat 01--36), 20WFTG12F (new order cat 37--57)"
-                        )
-                        self.ft_filter = (
-                            f"20WFTC11F/20WFTS11F/20WFTG11F/20WFTG12F+{s['FT_length_category']}"
-                        )
-                    elif s["PEB_type"] == "3F":
-                        # demonstrator V2 (PEB 3F)
-                        # Pre-production: 20WFTCP1F/20WFTSP1F/20WFTGPF/20WFTMP1F (cat 01--62)
-                        self.label_ft_gen_output.configure(
-                            text="20WFTCP1F/20WFTSP1F/20WFTGPF/20WFTMP1F (cat 01--62)"
-                        )
-                        self.ft_filter = (
-                            f"20WFTCP1F/20WFTSP1F/20WFTGPF/20WFTMP1F+{s['FT_length_category']}"
-                        )
-                elif ve == "M":
-                    # Module 0
-                    # Pre-production: 20WFTCP1F/20WFTSP1F/20WFTGPF/20WFTMP1F (cat 01--62)
-                    self.label_ft_gen_output.configure(
-                        text="20WFTCP1F/20WFTSP1F/20WFTGPF/20WFTMP1F (cat 01--62)"
-                    )
-                    self.ft_filter = (
-                        f"20WFTCP1F/20WFTSP1F/20WFTGPF/20WFTMP1F+{s['FT_length_category']}"
-                    )
-                else:
-                    # Full Detector
-                    # Main Production: 20WFTCM1F/20WFTSM1F/20WFTGM1F/20WFTMM1F (cat 01--62)
-                    self.label_ft_gen_output.configure(
-                        text="20WFTCM1F/20WFTSM1F/20WFTGM1F/20WFTMM1F (cat 01--62)"
-                    )
-                    self.ft_filter = (
-                        f"20WFTCM1F/20WFTSM1F/20WFTGM1F/20WFTMM1F+{s['FT_length_category']}"
-                    )
-                self.label_ft_type_output.configure(
-                    text=f"{s['FT_length_category']} ({s['FT_Length_mm']} mm)"
-                )
-
-                # find all FTs that match this generation/category
-                self._run_with_progress(self.fetch_ft)
-                break
-        else:
-            info_text = "Your combination of Vessel, Layer, Quadrant, Global Row & Module does not exist in the slot table."
-            self._show_error(info_text, exception="")
+    def _inspect(self, combobox, choices):
+        sn = combobox.get()
+        if sn != PLACEHOLDER:
+            self._open_part(choices.id_of(sn))
 
     def button_inspect_child_event_click(self):
-        """Load part page of selected child in browser."""
-        childSNIn = self.combobox_child.get()
-        if childSNIn != "- Select -":
-            chi_partID = self.possible_children_partIDs[self.possible_children_SNs.index(childSNIn)]
-            util.open_webbrowser_with_url(f"/viewparts/{chi_partID}")
-
-    def button_inspect_clicked_event_click(self):
-        """Load part page of clicked module in browser."""
-        if len(self.clicked_module) > 0:
-            util.open_webbrowser_with_url(f"/viewparts/{self.clicked_module['part']['part_id']}")
+        self._inspect(self.combobox_child, self.child_choices)
 
     def button_inspect_parent_event_click(self):
-        """Load part page of selected parent in browser."""
-        parentSNIn = self.combobox_parent.get()
-        if parentSNIn != "- Select -":
-            par_partID = self.possible_parents_partIDs[self.possible_parents_SNs.index(parentSNIn)]
-            util.open_webbrowser_with_url(f"/viewparts/{par_partID}")
-
-    def button_inspect_slot_event_click(self):
-        """Load part page of selected slot in browser."""
-        if len(self.combined_slot) > 0:
-            self.label_info.configure(text=" ")
-            for s in self.slots:
-                if s["part_serial_number"] == self.combined_slot:
-                    par_partID = s["part_id"]
-                    break
-            util.open_webbrowser_with_url(f"/viewparts/{par_partID}")
-        else:
-            info_text = (
-                "You first need to find the slot in the slot table to inspect its properties."
-            )
-            self._show_error(info_text, exception="")
+        self._inspect(self.combobox_parent, self.parent_choices)
 
     def button_inspect_ft_event_click(self):
-        """Load part page of selected FT in browser."""
-        childSNIn = self.combobox_ft.get()
-        if childSNIn != "- Select -":
-            chi_partID = self.possible_ft_partIDs[self.possible_ft_SNs.index(childSNIn)]
-            util.open_webbrowser_with_url(f"/viewparts/{chi_partID}")
+        self._inspect(self.combobox_ft, self.ft_choices)
 
     def button_inspect_parent_module_event_click(self):
-        """Load part page of selected MA MO in browser."""
-        parentSNIn = self.combobox_MA_mod_par.get()
-        if parentSNIn != "- Select -":
-            par_partID = self.possible_MA_mod_par_partIDs[
-                self.possible_MA_mod_par_SNs.index(parentSNIn)
-            ]
-            util.open_webbrowser_with_url(f"/viewparts/{par_partID}")
+        self._inspect(self.combobox_MA_mod_par, self.ma_choices["Module"])
 
     def button_inspect_child_module_flex_event_click(self):
-        """Load part page of selected MA MF in browser."""
-        childSNIn = self.combobox_MA_MF_chi.get()
-        if childSNIn != "- Select -":
-            chi_partID = self.possible_MF_partIDs[self.possible_MF_SNs.index(childSNIn)]
-            util.open_webbrowser_with_url(f"/viewparts/{chi_partID}")
+        self._inspect(self.combobox_MA_MF_chi, self.ma_choices["Module Flex"])
 
     def button_inspect_child_HY_HV_event_click(self):
-        """Load part page of selected MA HY-HV in browser."""
-        childSNIn = self.combobox_MA_HY_HV_chi.get()
-        if childSNIn != "- Select -":
-            chi_partID = self.possible_HY_HV_partIDs[self.possible_HY_HV_SNs.index(childSNIn)]
-            util.open_webbrowser_with_url(f"/viewparts/{chi_partID}")
+        self._inspect(self.combobox_MA_HY_HV_chi, self.ma_choices["HY_HV"])
 
     def button_inspect_child_HY_LV_event_click(self):
-        """Load part page of selected MA HY-LV in browser."""
-        childSNIn = self.combobox_MA_HY_LV_chi.get()
-        if childSNIn != "- Select -":
-            chi_partID = self.possible_HY_LV_partIDs[self.possible_HY_LV_SNs.index(childSNIn)]
-            util.open_webbrowser_with_url(f"/viewparts/{chi_partID}")
+        self._inspect(self.combobox_MA_HY_LV_chi, self.ma_choices["HY_LV"])
 
-    # https://stackoverflow.com/a/23944658
-    def select_operation_mode_reload(self, value):
-        """Load part information and refresh UI of given operation mode."""
-        self.operation_mode = value
-        self._update_sidebar_operation_modes(value)
-        self._reset_runtime_state()
-        self._apply_layout()
-        if self.operation_mode == "Module Assembly":
-            self.wrap_data_ui_fetch_MA_p_c()
+    def button_inspect_clicked_event_click(self):
+        if self.clicked_module:
+            self._open_part(self.clicked_module["part"]["part_id"])
 
-        elif self.operation_mode == "Module Loading":
-            self.possible_par_types_chunked = DU_TYPES_CHUNKED
-            self._set_pagination(
-                "DA-par-type",
-                chunks=self.possible_par_types_chunked,
-                n_pages=len(self.possible_par_types_chunked),
-                visible=True,
+    def button_inspect_slot_event_click(self):
+        slot = logic.find_slot(self.slots, self.combined_slot) if self.combined_slot else None
+        if slot is None:
+            self._show_error(
+                "You first need to find the slot in the slot table to inspect its properties."
             )
+            return
+        self._clear_info()
+        self._open_part(slot["part_id"])
 
-            self.combobox_child_manu.grid()
-            self._show_paged_combobox("DA-chi-type", visible=False)
+    # ------------------------------------------------------------------
+    # Canvas
+    # ------------------------------------------------------------------
 
-            self.frame_clicked_position.grid()
-
-            self.label_canvas.configure(text="Interactive canvas: accepting user click")
-            self.combobox_parent.set("- Select -")
-            self.combobox_child.set("- Select -")
-            self.label_combobox_parent_T.configure(text="Parent Part Type: Detector Unit")
-            self.label_combobox_child_T.configure(text="Child Part Type: Module")
-            self.label_position.configure(text="Position (derived from canvas interaction)")
-            self.position_variable.set("- automatic -")
-            self.position_entry.configure(state="disabled")
-            self._run_with_progress(self.fetch_p_c, "Detector Unit", "Module")
-        elif self.operation_mode == "Detector Assembly (CERN): DU":
-            self._show_paged_combobox("DA-par-type", visible=False)
-
-            self.combobox_child_manu.grid_remove()
-
-            self.possible_chi_types_chunked = DU_TYPES_CHUNKED
-            self._set_pagination(
-                "DA-chi-type",
-                chunks=self.possible_chi_types_chunked,
-                n_pages=len(self.possible_chi_types_chunked),
-                visible=True,
+    def canvas_event_click(self, event):
+        """Dispatch user click into canvas (ML or DA-DU)."""
+        self._reset_clicked_module()
+        state = self.du_state
+        if state is None or state.du_type is None:
+            return
+        if self.operation_mode == MODE_ML:
+            mouse_in_slot, occupied, slot = self._handle_canvas_click(event, state)
+            position, warning = logic.evaluate_module_loading_click(
+                module_has_parent=bool(state.module_relations_DU or state.module_relations_SLOT),
+                mouse_in_slot=mouse_in_slot,
+                slot_occupied=occupied,
+                slot=slot,
             )
+            if warning:
+                self.position_variable.set("- automatic -")
+                self._show_warning(warning)
+            else:
+                self.position_variable.set(position)
+                self._clear_info()
+        elif self.operation_mode == MODE_DU:
+            self._handle_canvas_click(event, state, active_on_hover=False)
 
-            self.frame_clicked_position.grid()
-
-            self.label_canvas.configure(text="Static canvas: served from database")
-            self.combobox_parent.set("- Select -")
-            self.combobox_child.set("- Select -")
-            self.label_combobox_parent_T.configure(text="Parent Part Type: Detector")
-            self.label_combobox_child_T.configure(text="Child Part Type: Detector Unit")
-            self.label_position.configure(text="Position (type by hand)")
-            self.position_variable.set("VxLyQz")
-            self.position_entry.configure(state="normal")
-            self._run_with_progress(self.fetch_p_c, "Detector", "Detector Unit")
-        elif self.operation_mode == "Detector Assembly (CERN): PEB":
-            self._show_paged_combobox("DA-par-type", visible=False)
-
-            self.combobox_child_manu.grid_remove()
-
-            self.possible_chi_types_chunked = PEB_TYPES_CHUNKED
-            self._set_pagination(
-                "DA-chi-type",
-                chunks=self.possible_chi_types_chunked,
-                n_pages=len(self.possible_chi_types_chunked),
-                visible=True,
-            )
-
-            self.frame_clicked_position.grid_remove()
-
-            self.label_canvas.configure(text="Static canvas: served from database")
-            self.combobox_parent.set("- Select -")
-            self.combobox_child.set("- Select -")
-            self.label_combobox_parent_T.configure(text="Parent Part Type: Detector")
-            self.label_combobox_child_T.configure(text="Child Part Type: PEB")
-            self.label_position.configure(text="Position (type by hand)")
-            self.position_variable.set("VxLyQz")
-            self.position_entry.configure(state="normal")
-            self._run_with_progress(self.fetch_p_c, "Detector", "PEB")
-        elif self.operation_mode == "Detector Assembly (CERN): FT":
-            self.optionmenu_slot_vessel.set("Vessel: 1")
-            self.optionmenu_slot_layer.set("Layer: 0")
-            self.optionmenu_slot_quadrant.set("Quadrant: 0")
-            self.slot_loc_DUtype_variable.set("- automatic -")
-            self.slot_loc_row_variable.set("- automatic -")
-            self.slot_loc_mod_variable.set("- automatic -")
-            self.slot_glob_row_variable.set("")
-            self.slot_glob_mod_variable.set("")
-            self._run_with_progress(self.fetch_ft)
-
-    def _handle_canvas_click(self, event, slots, already_used, relations, *, active_on_hover=True):
+    def _handle_canvas_click(self, event, state, *, active_on_hover=True):
         """Hit-test a canvas click and update slot visuals + clicked-module state.
 
-        `active_on_hover` controls whether an unoccupied slot under the mouse
-        is repainted yellow. Module Loading uses this for "you can drop here";
-        Detector Assembly (CERN): DU suppresses it because clicks only matter
+        `active_on_hover` repaints a free slot under the mouse ("you can drop
+        here"); Detector Assembly DU suppresses it because clicks only matter
         for already-loaded modules there.
 
-        Returns (mouse_in_slot, occupied, possible_slot).
+        Returns (mouse_in_slot, occupied, slot_name).
         """
-        mouseX = self.canvas.canvasx(event.x)
-        mouseY = self.canvas.canvasy(event.y)
-        mouse_in_slot = False
-        occupied = False
-        possible_slot = None
-        for slot in slots:
-            under_mouse = self._isInSlot(slot, mouseX, mouseY)
-            is_occupied = slot["slot"] in already_used
+        x = self.canvas.canvasx(event.x)
+        y = self.canvas.canvasy(event.y)
+        used = state.used_positions
+        mouse_in_slot, occupied, slot_name = False, False, None
+        for slot in state.slots:
+            under_mouse = logic.point_in_rect(slot, x, y)
+            is_occupied = str(slot["slot"]) in used
             self._redraw_slot(
-                slot,
-                occupied=is_occupied,
-                under_mouse=under_mouse and active_on_hover,
+                slot, occupied=is_occupied, under_mouse=under_mouse and active_on_hover
             )
             if under_mouse:
                 mouse_in_slot = True
-                possible_slot = slot["slot"]
+                slot_name = slot["slot"]
                 if is_occupied:
-                    relation = relations[already_used.index(slot["slot"])]
+                    relation = state.du_module_relations[used.index(str(slot["slot"]))]
                     self._activate_clicked_module(relation, slot)
                     occupied = True
-        return mouse_in_slot, occupied, possible_slot
+        return mouse_in_slot, occupied, slot_name
 
     # https://stackoverflow.com/a/44100075
     def _canvas_place_rounded_rectangle(self, x1, y1, width_rect, height, radius=25, **kwargs):
@@ -2960,13 +2677,9 @@ class App(customtkinter.CTk):
         self.canvas.create_polygon(points, **kwargs, smooth=True)
 
     def _redraw_slot(self, slot, *, occupied, under_mouse):
-        """Render one DU slot given its (occupied, under_mouse, interlock) state.
-
-        Single source of truth for the slot color/outline matrix that was
-        previously duplicated across canvas_event_click (twice) and
-        fetch_loaded_DU_and_display (twice).
-        """
-        is_interlock = str(slot["slot"]) in self.interlockSlots
+        """Render one DU slot given its (occupied, under_mouse, interlock) state."""
+        interlock = self.du_state.interlock_slots if self.du_state is not None else []
+        is_interlock = str(slot["slot"]) in interlock
         if occupied:
             fill = GUI_CONFIG.fillColor_AlreadyLoadedSlot
         elif under_mouse:
@@ -2990,73 +2703,13 @@ class App(customtkinter.CTk):
 
     def _reset_clicked_module(self):
         """Clear clicked-module state and disable inspect/unload buttons."""
-        self.clicked_module = []
+        self.clicked_module = None
         self.button_inspect_clicked.configure(text="INSPECT CLICKED MODULE", state="disabled")
         self.button_delete_clicked.configure(text="UNLOAD CLICKED MODULE", state="disabled")
 
-    def canvas_event_click(self, event):
-        """Dispatch user click into canvas (ML or DA-DU)."""
-        self._reset_clicked_module()
-        info_text = " "
-        if self.operation_mode == "Module Loading":
-            if self.displayedDUtype != "None":
-                arrayOfModulesInDU = data.allDUs[self.displayedDUtype]
-                alreadyConnectedModules = self.this_DU_relations_MODULE
-                alreadyUsedSlots = [entry["position"] for entry in alreadyConnectedModules]
-                alreadyConnectedDUsForModule = self.this_MODULE_relations_DU
-                alreadyConnectedSLOTsForModule = self.this_MODULE_relations_SLOT
-                mouseInSomeMod, notAllowedSlot, possible_slot = self._handle_canvas_click(
-                    event,
-                    arrayOfModulesInDU,
-                    alreadyUsedSlots,
-                    alreadyConnectedModules,
-                )
-                if len(alreadyConnectedDUsForModule) + len(alreadyConnectedSLOTsForModule) > 0:
-                    self.position_variable.set("- automatic -")
-                    info_text = (
-                        "Your selected child is already connected to some parent.\n"
-                        "Select a different one, or disconnect the parents of this "
-                        "module by inspecting the Module.\nThere you can delete "
-                        "existing relations with the red trash button."
-                    )
-                    self._show_warning(info_text)
-                if not mouseInSomeMod:
-                    self.position_variable.set("- automatic -")
-                    info_text = (
-                        info_text + "\n\nPlace mouse in some module slot."
-                        if info_text != " "
-                        else "Place mouse in some module slot."
-                    )
-                    self._show_warning(info_text)
-                else:
-                    if notAllowedSlot:
-                        self.position_variable.set("- automatic -")
-                        info_text = (
-                            info_text + "\n\nThis slot is already in use.\n"
-                            "Select a different one, or disconnect the already "
-                            "loaded module.\nFor unloading, use the red button."
-                            if info_text != " "
-                            else "This slot is already in use.\n"
-                            "Select a different one, or disconnect the already "
-                            "loaded module.\nFor unloading, use the red button."
-                        )
-                        self._show_warning(info_text)
-                    else:
-                        if info_text == " ":
-                            self.position_variable.set(possible_slot)
-                            self.label_info.configure(text=" ")
-        elif self.operation_mode == "Detector Assembly (CERN): DU":
-            if self.displayedDUtype != "None":
-                arrayOfModulesInDU = data.allDUs[self.displayedDUtype]
-                alreadyConnectedModules = self.this_DU_relations_MODULE
-                alreadyUsedSlots = [entry["position"] for entry in alreadyConnectedModules]
-                mouseInSomeMod, _, _ = self._handle_canvas_click(
-                    event,
-                    arrayOfModulesInDU,
-                    alreadyUsedSlots,
-                    alreadyConnectedModules,
-                    active_on_hover=False,
-                )
+    # ------------------------------------------------------------------
+    # Window
+    # ------------------------------------------------------------------
 
     def change_appearance_mode_event(self, new_appearance_mode: str):
         """Change appearance mode (into: new_appearance_mode)."""
@@ -3064,981 +2717,27 @@ class App(customtkinter.CTk):
 
     def change_scaling_event(self, new_scaling: str):
         """Change UI scaling (into: new_scaling)."""
-        new_scaling_float = int(new_scaling.replace("%", "")) / 100
-        customtkinter.set_widget_scaling(new_scaling_float)
+        customtkinter.set_widget_scaling(int(new_scaling.replace("%", "")) / 100)
         # widget scaling affects grid geometry, so re-apply the current mode's layout
         self._apply_layout()
-
-    def change_ft_conn_event(self, ft_conn):
-        """Reload possible FTs given their connectivity status."""
-        self.ft_conn = self.optionmenu_ft_conn.get()
-        self._run_with_progress(self.fetch_ft)
-
-    def change_MA_parent_Mod_filter_event(self, foo):
-        """MA: Reload possible parent MO given their user selections."""
-        self.MA_mod_par_loc = self.combobox_MA_mod_par_loc.get()
-        self.MA_mod_par_manu = self.combobox_MA_mod_par_manu.get()
-        self.MA_mod_par_conn = self.optionmenu_MA_mod_par_conn.get()
-        self._run_with_progress(self.wrap_data_ui_fetch_MA_p_c, "Module")
-
-    def change_MA_child_MF_filter_event(self, foo):
-        """MA: Reload possible children MF given their user selections."""
-        self.module_flex_child_loc = self.combobox_MA_MF_child_loc.get()
-        self.MF_child_conn = self.optionmenu_MA_child_MF_conn.get()
-        self._run_with_progress(self.wrap_data_ui_fetch_MA_p_c, "Module Flex")
-
-    def change_MA_child_HY_HV_filter_event(self, foo):
-        """MA: Reload possible children HY-HV given their user selections."""
-        self.HY_HV_child_loc = self.combobox_MA_HY_HV_child_loc.get()
-        self.HY_HV_child_conn = self.optionmenu_MA_child_HY_HV_conn.get()
-        self._run_with_progress(self.wrap_data_ui_fetch_MA_p_c, "HY_HV")
-
-    def change_MA_child_HY_LV_filter_event(self, foo):
-        """MA: Reload possible children HY-LV given their user selections."""
-        self.HY_LV_child_loc = self.combobox_MA_HY_LV_child_loc.get()
-        self.HY_LV_child_conn = self.optionmenu_MA_child_HY_LV_conn.get()
-        self._run_with_progress(self.wrap_data_ui_fetch_MA_p_c, "HY_LV")
-
-    def change_child_conn_event(self, child_conn):
-        """ML/DA-DU/-PEB: Reload possible children given their connectivity status."""
-        self.child_conn = self.optionmenu_child_conn.get()
-        self.combobox_child.set("- Select -")
-
-        if self.operation_mode == "Module Loading":
-            self._run_with_progress(self.fetch_p_c, "Detector Unit", "Module", "child_only")
-        elif self.operation_mode == "Detector Assembly (CERN): DU":
-            self._run_with_progress(self.fetch_p_c, "Detector", "Detector Unit", "child_only")
-        elif self.operation_mode == "Detector Assembly (CERN): PEB":
-            self._run_with_progress(self.fetch_p_c, "Detector", "PEB", "child_only")
-
-    def change_slot_selection_event(self, _value):
-        """DA-FT: the slot menus only feed button_find_slot_event_click."""
-        self.combined_slot = ""
-        self.combobox_ft.set("- Select -")
-
-    def combobox_child_manu_event(self, child_manu):
-        """ML: Reload possible children given their manufacturer."""
-        self.child_manu = self.combobox_child_manu.get()
-        self.combobox_child.set("- Select -")
-
-        self._run_with_progress(self.fetch_p_c, "Detector Unit", "Module", "child_only")
-
-    def combobox_par_type_event_select(self, par_type):
-        """ML: Refresh possible parents and UI given selected type.
-
-        Select those that have the type in their SN.
-        """
-        self.par_type = self.combobox_par_type.get()
-        self.combobox_parent.set("- Select -")
-
-        self._run_with_progress(self.fetch_p_c, "Detector Unit", "Module", "parent_only")
-
-    def combobox_chi_type_event_select(self, chi_type):
-        """DA-DU/-PEB: Refresh possible children and UI given selected type.
-
-        This is relevant for child = DU or PEB, specify which type shall be shown
-        from the children, select those that have the type in their SN.
-        """
-        self.chi_type = self.combobox_chi_type.get()
-        self.combobox_child.set("- Select -")
-
-        if self.operation_mode == "Detector Assembly (CERN): DU":
-            self._run_with_progress(self.fetch_p_c, "Detector", "Detector Unit", "child_only")
-        elif self.operation_mode == "Detector Assembly (CERN): PEB":
-            self._run_with_progress(self.fetch_p_c, "Detector", "PEB", "child_only")
-
-    def combobox_ft_event_select(self, unused_var_to_please_python):
-        """DA-FT: Refresh selected FT info and UI."""
-        self.this_FT_relations_SLOT = []
-        ftSNIn = self.combobox_ft.get()
-        if ftSNIn != "- Select -":
-            self._run_with_progress(self.fetch_loaded_FT, ftSNIn)
-
-    def combobox_MA_mod_event_select(self, unused_var_to_please_python):
-        """MA: Refresh selected MO info and UI."""
-        self.this_MOD_relations_MF = []
-        self.this_MOD_relations_HY_HV = []
-        self.this_MOD_relations_HY_LV = []
-        self.this_MOD_relations_HY_unknownPosition = []
-        self.this_MOD_relations_HY_invalidPosition = []
-        SNIn = self.combobox_MA_mod_par.get()
-        if SNIn != "- Select -":
-            self._run_with_progress(self.fetch_MA_mod, SNIn)
-
-    def combobox_MA_MF_event_select(self, unused_var_to_please_python):
-        """MA: Refresh selected MF info and UI."""
-        self.this_MF_relations_MOD = []
-        SNIn = self.combobox_MA_MF_chi.get()
-        if SNIn != "- Select -":
-            self._run_with_progress(self.fetch_MA_MF, SNIn)
-
-    def combobox_MA_HY_HV_event_select(self, unused_var_to_please_python):
-        """MA: Refresh selected HY-HV info and UI."""
-        self.this_HY_HV_relations_MOD = []
-        SNIn = self.combobox_MA_HY_HV_chi.get()
-        if SNIn != "- Select -":
-            self._run_with_progress(self.fetch_MA_HY_HV, SNIn)
-
-    def combobox_MA_HY_LV_event_select(self, unused_var_to_please_python):
-        """MA: Refresh selected HY-LV info and UI."""
-        self.this_HY_LV_relations_MOD = []
-        SNIn = self.combobox_MA_HY_LV_chi.get()
-        if SNIn != "- Select -":
-            self._run_with_progress(self.fetch_MA_HY_LV, SNIn)
-
-    def combobox_p_c_event_select(self, unused_var_to_please_python):
-        """ML/DA-DU/-PEB: Refresh selected part info and UI."""
-        self.displayedDUtype = "None"
-        self.interlockSlots = []
-        self.displayed_PEB_type = "None"
-        self.this_DU_relations_MODULE = []
-        self.this_MODULE_relations_DU = []
-        self.this_MODULE_relations_SLOT = []
-        self.partstree = None
-        self.clicked_module = []
-        self.button_inspect_clicked.configure(text="INSPECT CLICKED MODULE")
-        self.button_inspect_clicked.configure(state="disabled")
-        self.button_delete_clicked.configure(text="UNLOAD CLICKED MODULE")
-        self.button_delete_clicked.configure(state="disabled")
-
-        parentSNIn = self.combobox_parent.get()
-        childSNIn = self.combobox_child.get()
-        if self.operation_mode == "Module Loading":
-            self.canvas.delete("all")
-            if parentSNIn != "- Select -":
-                self._run_with_progress(self.fetch_loaded_DU_and_display, childSNIn, parentSNIn)
-        elif self.operation_mode == "Detector Assembly (CERN): DU":
-            self.canvas.delete("all")
-            if childSNIn != "- Select -":
-                self._run_with_progress(self.fetch_loaded_DU_and_display, childSNIn, parentSNIn)
-        elif self.operation_mode == "Detector Assembly (CERN): PEB":
-            self.canvas.delete("all")
-            if childSNIn != "- Select -":
-                self._run_with_progress(self.fetch_loaded_PEB, childSNIn, parentSNIn)
-
-    def delete_old_and_post_new_slots_for_loaded_modules(self, V, L, Q):
-        """Delete existing relations to slot and replace with new."""
-        if not self._logged_in():
-            return
-        for entry in self.this_DU_relations_MODULE:
-            parents_of_child_module = []
-            try:
-                parents_of_child_module, self.last_responseText = util.get_parents(
-                    entry["part"]["part_id"], ofKind="Slot"
-                )
-            except _REQUEST_EXCEPTIONS as e:
-                self.last_responseText = str(e)
-            if not self._report_api_status(expected_prefix="20"):
-                self._show_error("Parents could not be loaded from ProdDB API.")
-                return
-            for r in parents_of_child_module:
-                try:
-                    self.last_responseText = api.delete_information(
-                        f"/partstreedelete/{r['record_id']}/"
-                    )
-                except _REQUEST_EXCEPTIONS as e:
-                    self.last_responseText = str(e)
-                if not self._report_api_status(expected_prefix="20"):
-                    self._show_error("Record could not be deleted from ProdDB API.")
-                    return
-            if self.api_status == 1:
-                attribute_SU_r = entry["position"].split("R").pop().split("M")[0]
-                attribute_SU_m = entry["position"].split("M").pop()
-                for sl in self.slots:
-                    if (
-                        sl["Vessel"] == str(V)
-                        and str(sl["Layer"]) == str(L)
-                        and str(sl["Quadrant"]) == str(Q)
-                        and str(sl["SU_type"]) == str(self.displayedDUtype)
-                        and str(sl["SU_Row"]) == str(attribute_SU_r)
-                        and str(sl["SU_Module"]) == str(attribute_SU_m)
-                    ):
-                        part_tree = {
-                            "position": "",
-                            "is_record_deleted": "F",
-                            "part": entry["part"]["part_id"],
-                            "part_parent": sl["part_id"],
-                            "record_insertion_user": self._insertion_user(),
-                        }
-                        try:
-                            self.last_responseText = api.post_information(
-                                "/partstreelist", part_tree, dryrun=False
-                            )
-                        except _REQUEST_EXCEPTIONS as e:
-                            self.last_responseText = str(e)
-                        if not self._report_api_status(expected_prefix="20"):
-                            self._show_error(
-                                "Parent / Child relation could not be patched to ProdDB API."
-                            )
-                            return
-
-    def fetch_loaded_DU_and_display(self, childSNIn, parentSNIn):
-        """Fetch selected DU information and update UI (incl. canvas)."""
-        if self.operation_mode == "Module Loading":
-            DU_SN = parentSNIn
-            parentDU_partID = self.possible_parents_partIDs[self.possible_parents_SNs.index(DU_SN)]
-            if childSNIn != "- Select -":
-                childModule_partID = self.possible_children_partIDs[
-                    self.possible_children_SNs.index(childSNIn)
-                ]
-                # fetch possibly existing parents of module to make sure we don't load it again somewhere else,
-                # record multiple KoP as parents!
-                self.module_parents, ok = self._fetch_relations(
-                    lambda: util.get_parents(childModule_partID),  # no ofKind
-                    error_msg="Module relations could not be loaded from ProdDB API.",
-                )
-                if not ok:
-                    self.this_MODULE_relations_DU = []
-                    self.this_MODULE_relations_SLOT = []
-                    return
-
-                for r in self.module_parents:
-                    if str(r["part_parent"]["kind_of_part"]["kind_of_part_id"]) == str(
-                        data.KoPID_from_partKoPName["Detector Unit"]
-                    ):
-                        self.this_MODULE_relations_DU.append(r)
-                    if str(r["part_parent"]["kind_of_part"]["kind_of_part_id"]) == str(
-                        data.KoPID_from_partKoPName["Slot"]
-                    ):
-                        self.this_MODULE_relations_SLOT.append(r)
-        elif self.operation_mode == "Detector Assembly (CERN): DU":
-            DU_SN = childSNIn
-            parentDU_partID = self.possible_children_partIDs[
-                self.possible_children_SNs.index(DU_SN)
-            ]
-
-        self.duAlreadyPlacedText = self.canvas.create_text(
-            380, 525, text="", anchor="nw", fill=GUI_CONFIG.fillColor_SU_Text
-        )
-        self.clicked_module = []
-        for key in data.allDUs.keys():
-            if key in DU_SN:
-                self.displayedDUtype = key
-                self.interlockSlots = data.DU_Interlock_dict[key]
-                self.label_info.configure(text=" ")
-                self.canvas.create_rectangle(40, 40, 360, 540, fill=GUI_CONFIG.fillColor_SU)
-                for mod in data.allDUs[self.displayedDUtype]:
-                    self._redraw_slot(mod, occupied=False, under_mouse=False)
-                self.canvas.create_text(
-                    140,
-                    475,
-                    text=self.displayedDUtype,
-                    anchor="nw",
-                    font=("Arial", 50),
-                    fill=GUI_CONFIG.fillColor_SU_Text,
-                )
-                self.canvas.create_text(
-                    145,
-                    20,
-                    text="Connector side",
-                    anchor="nw",
-                    fill=GUI_CONFIG.fillColor_SU_Text,
-                )
-                self.canvas.create_text(
-                    145,
-                    545,
-                    text="Capacitor side",
-                    anchor="nw",
-                    fill=GUI_CONFIG.fillColor_SU_Text,
-                )
-                if "FI10" in DU_SN:
-                    self.canvas.create_text(
-                        360,
-                        290,
-                        text="Connector side",
-                        anchor="nw",
-                        fill=GUI_CONFIG.fillColor_SU_Text,
-                        angle=90,
-                    )
-                    self.canvas.create_text(
-                        20,
-                        290,
-                        text="Capacitor side",
-                        anchor="nw",
-                        fill=GUI_CONFIG.fillColor_SU_Text,
-                        angle=90,
-                    )
-                # get the children of that DU, interested in Modules only here; get potential detector parent
-                self.partstree, ok_tree = self._fetch_relations(
-                    lambda: util.get_children(parentDU_partID, ofKind="Module"),
-                    error_msg="DU relations could not be loaded from ProdDB API.",
-                    show_error=False,
-                )
-                detector, ok_det = self._fetch_relations(
-                    lambda: util.get_parents(parentDU_partID, ofKind="Detector"),
-                    error_msg="DU relations could not be loaded from ProdDB API.",
-                    show_error=False,
-                )
-                if not (ok_tree and ok_det):
-                    self._show_error("DU relations could not be loaded from ProdDB API.")
-                    self.this_DU_relations_MODULE = []
-                    return
-
-                for r in self.partstree:
-                    if str(r["part_parent"]["part_id"]) == str(parentDU_partID):
-                        if str(r["part"]["kind_of_part"]["kind_of_part_id"]) == str(
-                            data.KoPID_from_partKoPName["Module"]
-                        ):
-                            self.this_DU_relations_MODULE.append(r)
-                            # make the corresponding slot blue if already in use, white if not used
-                            for mod in data.allDUs[self.displayedDUtype]:
-                                if str(mod["slot"]) == str(r["position"]):
-                                    self._redraw_slot(mod, occupied=True, under_mouse=False)
-                                    self.clicked_module = r["part"]
-                if len(self.this_DU_relations_MODULE) == len(data.allDUs[self.displayedDUtype]):
-                    self.canvas.create_text(
-                        380,
-                        475,
-                        text="Fully loaded DU",
-                        anchor="nw",
-                        fill=GUI_CONFIG.fillColor_SU_Text,
-                    )
-                if detector != []:
-                    # this DU was already placed somewhere in the detector!!
-                    for r in detector:
-                        self.duAlreadyPlacedText = self.canvas.create_text(
-                            380,
-                            525,
-                            text=f"Already placed at:\n{r['position']}",
-                            anchor="nw",
-                            fill=GUI_CONFIG.fillColor_SU_Text,
-                        )
-                break
-        else:
-            info_text = "Detector Unit type could not be retrieved from DU SN."
-            self._show_warning(info_text)
-
-    def fetch_loaded_FT(self, ftSNIn):
-        """DA-FT: Fetch selected FT information and update UI."""
-        FT_partID = self.possible_ft_partIDs[self.possible_ft_SNs.index(ftSNIn)]
-        self.label_info.configure(text=" ")
-        self.button_delete_connected_ft.configure(state="disabled")
-        ft_par, ok = self._fetch_relations(
-            lambda: util.get_parents(FT_partID, ofKind="Slot"),
-            error_msg="FT relations could not be loaded from ProdDB API.",
-        )
-        if not ok:
-            self.this_FT_relations_SLOT = []
-            return
-
-        if ft_par != []:
-            for r in ft_par:
-                info_text = (
-                    f"This FT is already connected to a slot: {r['part_parent']['serial_number']}."
-                )
-                self._show_info(info_text)
-                self.this_FT_relations_SLOT.append(r)
-            self.button_delete_connected_ft.configure(state="normal")
-
-    def fetch_loaded_PEB(self, childSNIn, parentSNIn):
-        """DA-PEB: Fetch selected PEB information and update UI."""
-        PEB_SN = childSNIn
-        PEB_partID = self.possible_children_partIDs[self.possible_children_SNs.index(PEB_SN)]
-        self.label_info.configure(text=" ")
-        matched_key = next((p for p in data.allPEBs if p in PEB_SN), None)
-        if matched_key is None:
-            info_text = "PEB type could not be retrieved from PEB SN."
-            self._show_warning(info_text)
-            return
-        self.displayed_PEB_type = matched_key
-        detector, ok = self._fetch_relations(
-            lambda: util.get_parents(PEB_partID, ofKind="Detector"),
-            error_msg="PEB relations could not be loaded from ProdDB API.",
-        )
-        if not ok:
-            return
-
-        if detector:
-            for r in detector:
-                info_text = (
-                    f"This PEB is already mounted to the parent detector, at {r['position']}."
-                )
-                self._show_info(info_text)
-
-    def fetch_ft(self):
-        """DA-FT: Fetch possible FTs and fill associated GUI elements."""
-        self.possible_ft, ok = self._fetch_relevant_parts(
-            "Flex Tail",
-            error_msg="Slots / FT could not be loaded from ProdDB API.",
-        )
-        if not ok:
-            return
-
-        self.childFT_SN_filter = self.entry_childFT_SN_filter.get()
-        # Parse the "FT filter" combo (generation(s) + category)
-        sn_substrings, cat = [], None
-        if self.ft_filter != "":
-            gen = self.ft_filter.split("+")[0].split("/")
-            cat = int(self.ft_filter[-2:])
-            sn_substrings = list(gen)
-
-        self.possible_ft = util.select_parts(
-            self.possible_ft,
-            sn_does_include_any=" ".join(sn_substrings) or None,
-            sn_does_include=self.childFT_SN_filter,
-            sn_chars_9_to_10_eq=cat,
-            no_parents_ofKind=("Slot" if self.ft_conn == "Not yet connected FTs" else None),
-        )
-        self.possible_ft_SNs_and_partIDs = util.get_relevant_SNs_and_partIDs(self.possible_ft)
-        self.possible_ft_SNs = [entry[0] for entry in self.possible_ft_SNs_and_partIDs]
-        self.possible_ft_SNs_chunked = _chunk(self.possible_ft_SNs)
-        self.possible_ft_partIDs = [entry[1] for entry in self.possible_ft_SNs_and_partIDs]
-        self.cbx_ft_n_pages = len(self.possible_ft_SNs_chunked)
-        self.cbx_ft_shown_page = min(1, self.cbx_ft_n_pages)
-        self._set_pagination(
-            "FT",
-            chunks=self.possible_ft_SNs_chunked,
-            n_pages=self.cbx_ft_n_pages,
-            shown_page=self.cbx_ft_shown_page,
-        )
-
-    def _MA_preflight_will_be_slow(self, update):
-        """Return True iff any branch in `update` will run with conn-only filters.
-
-        Pure CPU — no API calls, safe to call on the Tk main thread.
-        Reads live values from self.*_manu, self.*_loc, self.entry_*_SN_filter.get().
-        """
-        branches = ["Module", "Module Flex", "HY_HV", "HY_LV"] if update == "all" else [update]
-
-        for branch in branches:
-            # Cheap-filter inputs (None / "" / sentinel = "not active")
-            if branch == "Module":
-                active_cheap = any(
-                    [
-                        self.MA_mod_par_manu not in (None, "", "All manufacturers"),
-                        self.MA_mod_par_loc not in (None, "", "All locations"),
-                        (self.entry_module_parent_SN_filter.get() or "") != "",
-                    ]
-                )
-                conn_active = (
-                    self.MA_mod_par_conn is not None and self.MA_mod_par_conn != "No filter"
-                )
-                if conn_active and not active_cheap:
-                    return True
-
-            elif branch == "Module Flex":
-                active_cheap = any(
-                    [
-                        self.module_flex_child_loc not in (None, "", "All locations"),
-                        (self.entry_child0_SN_filter.get() or "") != "",
-                    ]
-                )
-                conn_active = (
-                    self.MF_child_conn is not None and self.MF_child_conn != "All children"
-                )
-                if conn_active and not active_cheap:
-                    return True
-
-            elif branch == "HY_HV":
-                active_cheap = any(
-                    [
-                        self.HY_HV_child_loc not in (None, "", "All locations"),
-                        (self.entry_child1_SN_filter.get() or "") != "",
-                    ]
-                )
-                conn_active = (
-                    self.HY_HV_child_conn is not None and self.HY_HV_child_conn != "All children"
-                )
-                if conn_active and not active_cheap:
-                    return True
-
-            elif branch == "HY_LV":
-                active_cheap = any(
-                    [
-                        self.HY_LV_child_loc not in (None, "", "All locations"),
-                        (self.entry_child2_SN_filter.get() or "") != "",
-                    ]
-                )
-                conn_active = (
-                    self.HY_LV_child_conn is not None and self.HY_LV_child_conn != "All children"
-                )
-                if conn_active and not active_cheap:
-                    return True
-
-        return False
-
-    def _has_incomplete_connectivity(pid):
-        return (
-            len(util.get_children(pid, ofKind="Module Flex")[0]) == 0
-            or len(util.get_children(pid, ofKind="Hybrid")[0]) < 2
-        )
-
-    def fetch_MA_p_c_data(self, update="all"):
-        """Data-only worker for the Module Assembly operation mode.
-
-        Safe to call from a worker thread (i.e. via _run_with_progress).
-        UI updates are performed by apply_MA_p_c_to_ui, which must run on
-        the Tk main thread.
-
-        `update` controls which lists are refreshed:
-          - "all"         : refresh all four (default)
-          - "Module"      : Module parents only
-          - "Module Flex" : Module Flex only
-          - "HY_HV"       : HV-side hybrids only
-          - "HY_LV"       : LV-side hybrids only
-        """
-        try:
-            if update == "all" or update == "Module":
-                self.possible_MA_mod_par, self.last_responseText = util.get_relevant_parts("Module")
-                self.this_MOD_relations_MF = []
-                self.this_MOD_relations_HY_HV = []
-                self.this_MOD_relations_HY_LV = []
-                self.this_MOD_relations_HY_unknownPosition = []
-                self.this_MOD_relations_HY_invalidPosition = []
-            if update == "all" or update == "Module Flex":
-                self.possible_MF, self.last_responseText = util.get_relevant_parts("Module Flex")
-                self.this_MF_relations_MOD = []
-            if update == "all" or update == "HY_HV":
-                self.possible_HY_HV, self.last_responseText = util.get_relevant_parts("Hybrid")
-                self.this_HY_HV_relations_MOD = []
-            if update == "all" or update == "HY_LV":
-                self.possible_HY_LV, self.last_responseText = util.get_relevant_parts("Hybrid")
-                self.this_HY_LV_relations_MOD = []
-        except _REQUEST_EXCEPTIONS as e:
-            if update == "all" or update == "Module":
-                self.possible_MA_mod_par = []
-                self.this_MOD_relations_MF = []
-                self.this_MOD_relations_HY_HV = []
-                self.this_MOD_relations_HY_LV = []
-                self.this_MOD_relations_HY_unknownPosition = []
-                self.this_MOD_relations_HY_invalidPosition = []
-            if update == "all" or update == "Module Flex":
-                self.possible_MF = []
-                self.this_MF_relations_MOD = []
-            if update == "all" or update == "HY_HV":
-                self.possible_HY_HV = []
-                self.this_HY_HV_relations_MOD = []
-            if update == "all" or update == "HY_LV":
-                self.possible_HY_LV = []
-                self.this_HY_LV_relations_MOD = []
-            self.last_responseText = str(e)
-
-        if not self._report_api_status(expected_prefix="200"):
-            return False
-
-        # ---------- Module ----------
-        if update == "all" or update == "Module":
-            sn_filter = self.entry_module_parent_SN_filter.get() or ""
-            conn_active = self.MA_mod_par_conn is not None and self.MA_mod_par_conn != "No filter"
-            has_cheap = any(
-                [
-                    self.MA_mod_par_manu not in (None, "", "All manufacturers"),
-                    self.MA_mod_par_loc not in (None, "", "All locations"),
-                    sn_filter != "",
-                ]
-            )
-            if conn_active and not has_cheap:
-                self._pending_conn_only_warning = True
-            conn_pred = self._has_incomplete_connectivity if conn_active else None
-            self.possible_MA_mod_par = util.select_parts(
-                self.possible_MA_mod_par,
-                location_name=self.MA_mod_par_loc,
-                manu_name=self.MA_mod_par_manu,
-                sn_does_include=sn_filter,
-                connection_predicate=conn_pred,
-            )
-
-        # ---------- Module Flex ----------
-        if update == "all" or update == "Module Flex":
-            sn_filter = self.entry_child0_SN_filter.get() or ""
-            conn_active = self.MF_child_conn is not None and self.MF_child_conn != "All children"
-            has_cheap = any(
-                [
-                    self.module_flex_child_loc not in (None, "", "All locations"),
-                    sn_filter != "",
-                ]
-            )
-            if conn_active and not has_cheap:
-                self._pending_conn_only_warning = True
-            self.possible_MF = util.select_parts(
-                self.possible_MF,
-                location_name=self.module_flex_child_loc,
-                sn_does_include=sn_filter,
-                no_parents_ofKind="Module" if conn_active else None,
-            )
-
-        # ---------- HY_HV ----------
-        if update == "all" or update == "HY_HV":
-            sn_filter = self.entry_child1_SN_filter.get() or ""
-            conn_active = (
-                self.HY_HV_child_conn is not None and self.HY_HV_child_conn != "All children"
-            )
-            has_cheap = any(
-                [
-                    self.HY_HV_child_loc not in (None, "", "All locations"),
-                    sn_filter != "",
-                ]
-            )
-            if conn_active and not has_cheap:
-                self._pending_conn_only_warning = True
-            self.possible_HY_HV = util.select_parts(
-                self.possible_HY_HV,
-                location_name=self.HY_HV_child_loc,
-                sn_does_include=sn_filter,
-                no_parents_ofKind="Module" if conn_active else None,
-            )
-
-        # ---------- HY_LV ----------
-        if update == "all" or update == "HY_LV":
-            sn_filter = self.entry_child2_SN_filter.get() or ""
-            conn_active = (
-                self.HY_LV_child_conn is not None and self.HY_LV_child_conn != "All children"
-            )
-            has_cheap = any(
-                [
-                    self.HY_LV_child_loc not in (None, "", "All locations"),
-                    sn_filter != "",
-                ]
-            )
-            if conn_active and not has_cheap:
-                self._pending_conn_only_warning = True
-            self.possible_HY_LV = util.select_parts(
-                self.possible_HY_LV,
-                location_name=self.HY_LV_child_loc,
-                sn_does_include=sn_filter,
-                no_parents_ofKind="Module" if conn_active else None,
-            )
-
-        # ---------- Pagination + SN/ID lookups for all four lists ----------
-        # Module
-        self.possible_MA_mod_par_SNs_and_partIDs = util.get_relevant_SNs_and_partIDs(
-            self.possible_MA_mod_par
-        )
-        self.possible_MA_mod_par_SNs = [
-            entry[0] for entry in self.possible_MA_mod_par_SNs_and_partIDs
-        ]
-        self.possible_MA_mod_par_SNs_chunked = _chunk(self.possible_MA_mod_par_SNs)
-        self.possible_MA_mod_par_partIDs = [
-            entry[1] for entry in self.possible_MA_mod_par_SNs_and_partIDs
-        ]
-        self.cbx_MA_mod_par_n_pages = len(self.possible_MA_mod_par_SNs_chunked)
-        self.cbx_MA_mod_par_shown_page = min(1, self.cbx_MA_mod_par_n_pages)
-
-        # Module Flex
-        self.possible_MF_SNs_and_partIDs = util.get_relevant_SNs_and_partIDs(self.possible_MF)
-        self.possible_MF_SNs = [entry[0] for entry in self.possible_MF_SNs_and_partIDs]
-        self.possible_MF_SNs_chunked = _chunk(self.possible_MF_SNs)
-        self.possible_MF_partIDs = [entry[1] for entry in self.possible_MF_SNs_and_partIDs]
-        self.cbx_MF_n_pages = len(self.possible_MF_SNs_chunked)
-        self.cbx_MF_shown_page = min(1, self.cbx_MF_n_pages)
-
-        # Hybrid HV-side
-        self.possible_HY_HV_SNs_and_partIDs = util.get_relevant_SNs_and_partIDs(self.possible_HY_HV)
-        self.possible_HY_HV_SNs = [entry[0] for entry in self.possible_HY_HV_SNs_and_partIDs]
-        self.possible_HY_HV_SNs_chunked = _chunk(self.possible_HY_HV_SNs)
-        self.possible_HY_HV_partIDs = [entry[1] for entry in self.possible_HY_HV_SNs_and_partIDs]
-        self.cbx_HY_HV_n_pages = len(self.possible_HY_HV_SNs_chunked)
-        self.cbx_HY_HV_shown_page = min(1, self.cbx_HY_HV_n_pages)
-
-        # Hybrid LV-side
-        self.possible_HY_LV_SNs_and_partIDs = util.get_relevant_SNs_and_partIDs(self.possible_HY_LV)
-        self.possible_HY_LV_SNs = [entry[0] for entry in self.possible_HY_LV_SNs_and_partIDs]
-        self.possible_HY_LV_SNs_chunked = _chunk(self.possible_HY_LV_SNs)
-        self.possible_HY_LV_partIDs = [entry[1] for entry in self.possible_HY_LV_SNs_and_partIDs]
-        self.cbx_HY_LV_n_pages = len(self.possible_HY_LV_SNs_chunked)
-        self.cbx_HY_LV_shown_page = min(1, self.cbx_HY_LV_n_pages)
-
-        return True
-
-    def apply_MA_p_c_to_ui(self, update="all", api_ok=True):
-        """UI-only update for the Module Assembly operation mode.
-
-        Must be called on the Tk main thread (NOT from inside _run_with_progress).
-        Reads the self.possible_* lists populated by fetch_MA_p_c and configures
-        the corresponding customtkinter widgets.
-        """
-        self.label_info.configure(text=" ")
-
-        if not api_ok:
-            self._show_error("Parents / Children could not be loaded from ProdDB API.")
-            self._pending_conn_only_warning = False
-            return
-
-        if getattr(self, "_pending_conn_only_warning", False):
-            # The worker finished — append a "done" line so the user knows
-            # the slow query is over and the lists are now populated.
-            info_text = "Slow query finished."
-            self._show_info(info_text)
-            self._pending_conn_only_warning = False
-
-        if update == "all" or update == "Module":
-            self._set_pagination(
-                "MA-MO",
-                chunks=self.possible_MA_mod_par_SNs_chunked,
-                n_pages=self.cbx_MA_mod_par_n_pages,
-                shown_page=self.cbx_MA_mod_par_shown_page,
-            )
-        if update == "all" or update == "Module Flex":
-            self._set_pagination(
-                "MA-MF",
-                chunks=self.possible_MF_SNs_chunked,
-                n_pages=self.cbx_MF_n_pages,
-                shown_page=self.cbx_MF_shown_page,
-            )
-        if update == "all" or update == "HY_HV":
-            self._set_pagination(
-                "MA-Hybrid-HV",
-                chunks=self.possible_HY_HV_SNs_chunked,
-                n_pages=self.cbx_HY_HV_n_pages,
-                shown_page=self.cbx_HY_HV_shown_page,
-            )
-        if update == "all" or update == "HY_LV":
-            self._set_pagination(
-                "MA-Hybrid-LV",
-                chunks=self.possible_HY_LV_SNs_chunked,
-                n_pages=self.cbx_HY_LV_n_pages,
-                shown_page=self.cbx_HY_LV_shown_page,
-            )
-
-    def wrap_data_ui_fetch_MA_p_c(self, update="all"):
-        """Drop-in replacement for the original fetch_MA_p_c.
-
-        Runs the data fetch on a worker thread (with progressbar), then
-        updates the UI on the Tk main thread.
-        """
-        # ---------- Pre-flight: warn the user BEFORE the slow query starts ----------
-        if self._MA_preflight_will_be_slow(update):
-            info_text = (
-                "You did not preselect any parts other than via their "
-                "connection status,\nthis DB query can take a significant amount "
-                "of time to finish.\n(Please consider quitting the application and "
-                "build a new query, only using connection status as the last filter "
-                "criterion.)"
-            )
-            self._show_warning(info_text)
-            # Set the worker-side flag too, so apply_MA_p_c_to_ui knows not to
-            # overwrite the warning if it fires again on the worker side.
-            self._pending_conn_only_warning = True
-        else:
-            self.label_info.configure(text=" ")
-            self._pending_conn_only_warning = False
-
-        # ---------- Spawn worker ----------
-        def _worker():
-            ok = self.fetch_MA_p_c_data(update)
-            # Bounce back to the Tk main thread for all widget work.
-            self.after(0, lambda: self.apply_MA_p_c_to_ui(update, api_ok=ok))
-
-        self._run_with_progress(_worker)
-
-    def fetch_MA_mod(self, SN):
-        """Module Assembly: Fetch selected Module information and update UI."""
-        partID = self.possible_MA_mod_par_partIDs[self.possible_MA_mod_par_SNs.index(SN)]
-        self.label_info.configure(text=" ")
-        par, ok = self._fetch_relations(
-            lambda: util.get_children(partID),
-            error_msg="Module relations could not be loaded from ProdDB API.",
-        )
-        if not ok:
-            self.this_MOD_relations_MF = []
-            self.this_MOD_relations_HY_HV = []
-            self.this_MOD_relations_HY_LV = []
-            self.this_MOD_relations_HY_unknownPosition = []
-            self.this_MOD_relations_HY_invalidPosition = []
-            return
-        if par != []:
-            info_text = "This Module is already connected to some children."
-            self._show_info(info_text)
-            for r in par:
-                if str(data.KoPID_from_partKoPName["Module Flex"]) == str(
-                    r["part"]["kind_of_part"]["kind_of_part_id"]
-                ):
-                    self.this_MOD_relations_MF.append(r)
-                    add_info_text = f"\n\nExisting MF relation: {r['part']['serial_number']}."
-                    print(f"{add_info_text}")
-                    info_text += add_info_text
-                elif (
-                    str(data.KoPID_from_partKoPName["Hybrid"])
-                    == str(r["part"]["kind_of_part"]["kind_of_part_id"])
-                ) and (str(r["position"]) == "HV"):
-                    self.this_MOD_relations_HY_HV.append(r)
-                    add_info_text = (
-                        f"\n\nExisting HY HV-side relation: {r['part']['serial_number']}."
-                    )
-                    print(f"{add_info_text}")
-                    info_text += add_info_text
-                elif (
-                    str(data.KoPID_from_partKoPName["Hybrid"])
-                    == str(r["part"]["kind_of_part"]["kind_of_part_id"])
-                ) and (str(r["position"]) == "LV"):
-                    self.this_MOD_relations_HY_LV.append(r)
-                    add_info_text = (
-                        f"\n\nExisting HY LV-side relation: {r['part']['serial_number']}."
-                    )
-                    print(f"{add_info_text}")
-                    info_text += add_info_text
-                elif (
-                    str(data.KoPID_from_partKoPName["Hybrid"])
-                    == str(r["part"]["kind_of_part"]["kind_of_part_id"])
-                ) and (str(r["position"]) == ""):
-                    self.this_MOD_relations_HY_unknownPosition.append(r)
-                    add_info_text = f"\n\nExisting HY relation, at unknown empty position within module: {r['part']['serial_number']}.\nPlease consider adding the child again with this tool to record a valid position."
-                    print(f"{add_info_text}")
-                    info_text += add_info_text
-                elif (
-                    str(data.KoPID_from_partKoPName["Hybrid"])
-                    == str(r["part"]["kind_of_part"]["kind_of_part_id"])
-                ) and (str(r["position"]) not in ["HV", "LV"]):
-                    self.this_MOD_relations_HY_invalidPosition.append(r)
-                    add_info_text = f"\n\nExisting HY relation, at invalid position {r['position']!s} within module: {r['part']['serial_number']}.\nPlease consider adding the child again with this tool to record a valid position (DB convention: HV or LV)."
-                    print(f"{add_info_text}")
-                    info_text += add_info_text
-                else:
-                    add_info_text = f"\n\nExisting unexpected relation to child: {r['part']['serial_number']}.\nPlease inspect the part and investigate why this is neither a module flex nor hybrid!"
-                    print(f"{add_info_text}")
-                    info_text += add_info_text
-                self.label_info.configure(text=info_text)
-
-    def fetch_MA_MF(self, SN):
-        """Module Assembly: Fetch selected Module Flex information and update UI."""
-        partID = self.possible_MF_partIDs[self.possible_MF_SNs.index(SN)]
-        self.label_info.configure(text=" ")
-        self.button_delete_child_MF.configure(state="disabled")
-
-        par, ok = self._fetch_relations(
-            lambda: util.get_parents(partID, ofKind="Module"),
-            error_msg="MF relations could not be loaded from ProdDB API.",
-        )
-        if not ok:
-            self.this_MF_relations_MOD = []
-            return
-        if par != []:
-            for r in par:
-                info_text = f"This MF is already connected to a module: {r['part_parent']['serial_number']}."
-                self._show_info(info_text)
-                self.this_MF_relations_MOD.append(r)
-                self.button_delete_child_MF.configure(state="normal")
-
-    def fetch_MA_HY_HV(self, SN):
-        """Module Assembly: Fetch selected Hybrid HV information and update UI."""
-        partID = self.possible_HY_HV_partIDs[self.possible_HY_HV_SNs.index(SN)]
-        self.label_info.configure(text=" ")
-        self.button_delete_child_HY_HV.configure(state="disabled")
-
-        par, ok = self._fetch_relations(
-            lambda: util.get_parents(partID, ofKind="Module"),
-            error_msg="HY HV-side relations could not be loaded from ProdDB API.",
-        )
-        if not ok:
-            self.this_HY_HV_relations_MOD = []
-            return
-        if par != []:
-            for r in par:
-                info_text = f"This HY HV-side is already connected to a module: {r['part_parent']['serial_number']}."
-                self._show_info(info_text)
-                self.this_HY_HV_relations_MOD.append(r)
-                self.button_delete_child_HY_HV.configure(state="normal")
-
-    def fetch_MA_HY_LV(self, SN):
-        """Module Assembly: Fetch selected Hybrid LV information and update UI."""
-        partID = self.possible_HY_LV_partIDs[self.possible_HY_LV_SNs.index(SN)]
-        self.label_info.configure(text=" ")
-        self.button_delete_child_HY_LV.configure(state="disabled")
-
-        par, ok = self._fetch_relations(
-            lambda: util.get_parents(partID, ofKind="Module"),
-            error_msg="HY LV-side relations could not be loaded from ProdDB API.",
-        )
-        if not ok:
-            self.this_HY_LV_relations_MOD = []
-            return
-        if par != []:
-            for r in par:
-                info_text = f"This HY LV-side is already connected to a module: {r['part_parent']['serial_number']}."
-                self._show_info(info_text)
-                self.this_HY_LV_relations_MOD.append(r)
-                self.button_delete_child_HY_LV.configure(state="normal")
-
-    def fetch_p_c(self, p, c, which_components="both"):
-        """ML/DA-DU/-PEB: Fetch parents, children and fill associated GUI elements."""
-        if which_components in ("both", "parent_only"):
-            self.possible_parents, ok_p = self._fetch_relevant_parts(
-                p,
-                error_msg="Parents / Children could not be loaded from ProdDB API.",
-            )
-            if not ok_p:
-                self.possible_parents = []
-                return
-            par_kwargs = {}
-            if p == "Detector Unit" and c == "Module":
-                par_kwargs["sn_does_include"] = self.par_type
-            self.possible_parents = util.select_parts(self.possible_parents, **par_kwargs)
-            self.possible_parents_SNs_and_partIDs = util.get_relevant_SNs_and_partIDs(
-                self.possible_parents
-            )
-            self.possible_parents_SNs = [
-                entry[0] for entry in self.possible_parents_SNs_and_partIDs
-            ]
-            self.possible_parents_SNs_chunked = _chunk(self.possible_parents_SNs)
-            self.possible_parents_partIDs = [
-                entry[1] for entry in self.possible_parents_SNs_and_partIDs
-            ]
-            self._set_pagination(
-                "DA-par-SN",
-                chunks=self.possible_parents_SNs_chunked,
-                n_pages=len(self.possible_parents_SNs_chunked),
-            )
-            if p == "Detector Unit" and c == "Module":
-                self.combobox_p_c_event_select("dummy")
-        if which_components in ("both", "child_only"):
-            self.possible_children, ok_c = self._fetch_relevant_parts(
-                c,
-                error_msg="Parents / Children could not be loaded from ProdDB API.",
-            )
-            if not ok_c:
-                self.possible_children = []
-                return
-            chi_kwargs = {}
-            self.child_SN_filter = self.entry_child_SN_filter.get()
-            if p == "Detector Unit" and c == "Module":
-                chi_kwargs["manu_name"] = self.child_manu
-            elif p == "Detector" and c == "Detector Unit" or p == "Detector" and c == "PEB":
-                chi_kwargs["sn_does_include"] = self.chi_type
-            if self.child_SN_filter:  # this overwrites type filter (takes precedence)
-                chi_kwargs["sn_does_include"] = self.child_SN_filter
-            chi_kwargs["no_parents_ofKind"] = (
-                "all" if self.child_conn == "Not yet connected children" else None
-            )
-            self.possible_children = util.select_parts(self.possible_children, **chi_kwargs)
-            self.possible_children_SNs_and_partIDs = util.get_relevant_SNs_and_partIDs(
-                self.possible_children
-            )
-            self.possible_children_SNs = [
-                entry[0] for entry in self.possible_children_SNs_and_partIDs
-            ]
-            self.possible_children_SNs_chunked = _chunk(self.possible_children_SNs)
-            self.possible_children_partIDs = [
-                entry[1] for entry in self.possible_children_SNs_and_partIDs
-            ]
-            self._set_pagination(
-                "DA-chi-SN",
-                chunks=self.possible_children_SNs_chunked,
-                n_pages=len(self.possible_children_SNs_chunked),
-            )
-            if p == "Detector Unit" and c == "Module" or p == "Detector" and c == "Detector Unit":
-                self.combobox_p_c_event_select("dummy")
-
-    def fetch_slots(self):
-        """Load static slot table from assets."""
-        self.slots, ok = self._fetch_relevant_parts(
-            "Slot",
-            error_msg="Slots could not be loaded from ProdDB API.",
-            getFullAttributes=True,
-            useLocal=True,
-        )
-        if not ok:
-            self.slots = None
 
     def help(self):
         """Create help window if it's None or destroyed, focus it."""
         if self.help_window is None or not self.help_window.winfo_exists():
             self.help_window = ToplevelWindow(self)
         else:
-            self.help_window.focus()  # if window exists focus it
+            self.help_window.focus()
 
     def exit(self):
         """Closes the GUI application."""
         self.destroy()
+
+    def destroy(self):
+        pump_id = getattr(self, "_pump_after_id", None)
+        if pump_id is not None:
+            self.after_cancel(pump_id)
+            self._pump_after_id = None
+        super().destroy()
 
 
 def run_gui():
