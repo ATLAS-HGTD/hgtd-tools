@@ -31,7 +31,7 @@ else:
 from hgtd_tools.app import gui  # noqa: E402
 
 USER = "jdoe"
-DU_SN = "20WDUBO050001"
+DU_SN = "20WDUTT1BO0501"
 SLOT_SN = "V2:L2:Q1:R9:M6"  # a BO05 slot, PEB 3B, FT category 51
 
 
