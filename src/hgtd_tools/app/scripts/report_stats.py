@@ -16,7 +16,9 @@ def main():
     parser.add_argument(
         "--categories",
         dest="categories",
-        help="[Optional] Use all or a limited set of categories [None, public, test].",
+        choices=["public", "test"],
+        help="[Optional] Category set to process: omit for all categories, or "
+        "'public' / 'test' for a limited set.",
         default=None,
     )
     parser.add_argument(
@@ -50,12 +52,9 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.categories is None:
-        categories = data.all_cats
-    elif args.categories == "public":
-        categories = data.public_cats
-    elif args.categories == "test":
-        categories = data.test_cats
+    categories = {None: data.all_cats, "public": data.public_cats, "test": data.test_cats}[
+        args.categories
+    ]
 
     skip_data_prep = util.str2bool(args.skipDataPrep)
     subtitle = util.str2bool(args.subtitle)

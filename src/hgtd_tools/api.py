@@ -7,6 +7,8 @@ from pprint import pprint
 
 import requests
 
+from hgtd_tools import offline
+
 # === To open links in browser
 # Redirect to new frontend
 frontendUrlPrefix = "https://nginx-hgtddb.app.cern.ch"
@@ -322,6 +324,10 @@ def resolve_local_folder(create=True):
 
 
 def get_version(debug=False):
+    if offline.is_enabled():
+        from importlib import metadata
+
+        return metadata.version("hgtd_tools"), "200, OK (offline)"
     try:
         request = requests.get(hgtd_tools_version_endpoint)
         request.raise_for_status()
@@ -347,6 +353,8 @@ def get_version(debug=False):
 
 
 def get_access_token(grant_type="client_credentials", debug=False):
+    if offline.is_enabled():
+        return offline.TOKEN
     applicationDetails = {}
     applicationDetails["grant_type"] = (None, grant_type)
     if grant_type == "client_credentials":
@@ -390,6 +398,9 @@ def get_access_token(grant_type="client_credentials", debug=False):
 
 
 def get_user(us, pw, to, debug=False):
+    if offline.is_enabled():
+        # any password is accepted; the user name is only recorded on writes
+        return (str(us).strip() or offline.OFFLINE_USER), "200, OK (offline)"
     try:
         # get an access token
         request = requests.post(
@@ -475,6 +486,9 @@ def test_for_existing_token_file(username, local_folder):
 
 
 def user_auth_cli(username, local_folder):
+    if offline.is_enabled():
+        print(f"[OFFLINE] no login needed, writes are recorded as user {username!r}")
+        return
     # get existing token, search through the db folder to get file with username as filename
     # if existing user file found, get DB token, otherwise let user re-auth
     if not test_for_existing_token_file(username, local_folder):
@@ -488,6 +502,8 @@ def user_auth_cli(username, local_folder):
 
 
 def fetch_information(endpoint, authorized=True, debug=False, existing_token=None):
+    if offline.is_enabled():
+        return offline.backend().get(endpoint)
     # https://stackoverflow.com/a/47007419
     try:
         headers = {"content-type": "application/json"}
@@ -534,6 +550,8 @@ def post_information(
     if debug:
         pprint(payload)
     if not dryrun:
+        if offline.is_enabled():
+            return offline.backend().post(endpoint, payload, files=files_payload)
         try:
             if content_type == "application/json":
                 headers = {"content-type": "application/json"}
@@ -600,6 +618,8 @@ def put_information(
     if debug:
         pprint(payload)
     if not dryrun:
+        if offline.is_enabled():
+            return offline.backend().put(endpoint, payload, files=files_payload)
         try:
             if content_type == "application/json":
                 headers = {"content-type": "application/json"}
@@ -654,6 +674,8 @@ def put_information(
 
 def delete_information(endpoint, authorized=True, debug=False, dryrun=False, existing_token=None):
     if not dryrun:
+        if offline.is_enabled():
+            return offline.backend().delete(endpoint)
         try:
             headers = {"content-type": "application/json"}
             if authorized:
