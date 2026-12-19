@@ -64,6 +64,7 @@ nav = [
     {"Getting started" = [
         "getting_started/install.md",
         "getting_started/update.md",
+        "getting_started/offline_mode.md",
     ]},
     {"Use cases" = [
         "use_cases/SN_reservation.md",

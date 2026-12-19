@@ -18,7 +18,7 @@ from importlib import metadata
 
 import customtkinter
 
-from hgtd_tools import api, util
+from hgtd_tools import api, offline, util
 from hgtd_tools.app import gui_logic as logic
 from hgtd_tools.app.gui_logic import (
     MODE_DU,
@@ -116,7 +116,7 @@ class LoginDialog(customtkinter.CTkToplevel):
     def __init__(self, callback):
         super().__init__()
         self.callback = callback
-        self.title("HGTD Tools — Login")
+        self.title("HGTD Tools — Login" + offline_title_suffix())
         self.geometry("500x400")
 
         self.frame_entries = customtkinter.CTkFrame(self)
@@ -193,6 +193,13 @@ class LoginDialog(customtkinter.CTkToplevel):
 # self.user while nobody is logged in - self.user is *never* None, because
 # every ProdDB payload carries it as record_insertion_user.
 NO_USER = "None"
+
+
+def offline_title_suffix():
+    """Window-title marker, so an offline session is never mistaken for a real one."""
+    return "  [OFFLINE: fake ProdDB, any password works]" if offline.is_enabled() else ""
+
+
 NEW_USER_PLACEHOLDER = "new..."
 
 
@@ -836,7 +843,7 @@ class App(customtkinter.CTk):
         super().__init__()
 
         # === window-level configuration ===
-        self.title(GUI_CONFIG.title)
+        self.title(GUI_CONFIG.title + offline_title_suffix())
         self.geometry(GUI_CONFIG.geometry)
         icon = tkinter.PhotoImage(data=load_image_from_assets_as_b64("windowIcon.png"))
         self.wm_iconbitmap()
