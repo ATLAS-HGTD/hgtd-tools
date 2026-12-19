@@ -22,7 +22,10 @@ data is different, and **nothing is ever sent to the real ProdDB**.
 HGTD_TOOLS_OFFLINE=1 hybridmatch --location mainz
 export HGTD_TOOLS_OFFLINE=1      # for the whole terminal session
 
-# Windows (PowerShell)
+# Windows (Standard Anaconda Prompt (cmd.exe))
+set HGTD_TOOLS_OFFLINE=1
+
+# Windows (Anaconda PowerShell Prompt)
 $env:HGTD_TOOLS_OFFLINE = "1"
 
 # any platform
