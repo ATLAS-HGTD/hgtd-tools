@@ -329,7 +329,7 @@ If you walked through the [install](getting_started/install.md) guide and you ac
 
 ## Contributing
 
-If you are planning to contribute, check out the [developer instructions](development/dev.md). Before opening a merge request, run the test suite with `pytest` as described in [Automated tests](development/testing.md); it needs no ProdDB access.
+If you are planning to contribute: check out the guidelines under [CONTRIBUTING.md](CONTRIBUTING.md) and the [developer instructions](development/dev.md). Before opening a merge request, run the test suite with `pytest` as described in [Automated tests](development/testing.md); it needs no ProdDB access.
 
 For any problems, do not hesitate to ask on [mattermost](https://mattermost.web.cern.ch/atlas-hgtd/channels/hgtd-tools-support){target="_blank"} or open an [Issue](https://gitlab.cern.ch/anstein/hgtd-tools/-/issues){target="_blank"} after checking the existing issues.
 
