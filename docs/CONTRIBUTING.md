@@ -23,7 +23,7 @@ GitLab, where CI runs, and merges it there without squashing. Your commits reach
 unchanged and with your name, and once the mirror has updated GitHub, your pull request
 shows as merged. The review discussion stays on the GitHub pull request, and issues
 opened on GitHub are answered there. The exact steps are described in
-[Pull requests from the GitHub mirror](https://hgtd-tools.docs.cern.ch/development/github_pull_requests/).
+[Pull requests from the GitHub mirror](./development/github_pull_requests/).
 
 Questions are also welcome on
 [Mattermost](https://mattermost.web.cern.ch/atlas-hgtd/channels/hgtd-tools-support)
@@ -38,7 +38,7 @@ When reporting a bug, please include:
   (e.g. `hybridmatch`, `clever-ship`),
 - the steps to reproduce the problem and the full error message or traceback.
 
-If you can, try to reproduce it in [offline mode](https://hgtd-tools.docs.cern.ch/getting_started/offline_mode/)
+If you can, try to reproduce it in [offline mode](./getting_started/offline_mode/)
 (`HGTD_TOOLS_OFFLINE=1`, or `hgtd-tools offline run <script> ...`): a problem that
 shows up on the demo data is one that everybody can reproduce.
 
@@ -47,7 +47,9 @@ shows up on the demo data is one that everybody can reproduce.
 
 ## Setting up a development environment
 
-hgtd-tools requires Python 3.12 or newer.
+hgtd-tools requires Python 3.12 or newer. If you want to contribute back to the project,
+replace the following URLs with your fork instead (or, if you have developer access, keep
+them as is).
 
 ```bash
 # from GitLab, or from the GitHub mirror without a CERN account:
@@ -85,7 +87,7 @@ xvfb-run -a pytest
 
 Set `HGTD_REQUIRE_GUI_TESTS=1` to make a missing GUI stack fail the tests instead of
 skipping them (this is what CI does). See
-[Automated tests](https://hgtd-tools.docs.cern.ch/development/testing/) for what is
+[Automated tests](./development/testing/) for what is
 tested, how the fake ProdDB works, and how to write new tests.
 
 On GitLab, CI runs the tests for every merge request. Pull requests on GitHub are not
@@ -157,4 +159,5 @@ Please be respectful and constructive in all interactions around this project.
 ## License
 
 By contributing, you agree that your contributions will be licensed under the
-[Apache License 2.0](LICENSE), the same license as the project.
+[Apache License 2.0](https://gitlab.cern.ch/anstein/hgtd-tools/-/blob/master/LICENSE),
+the same license as the project.

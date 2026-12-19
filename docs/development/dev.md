@@ -30,7 +30,7 @@ Have a look at the notebook `notebooks/01_example_API_usage.ipynb` to see the in
 
 The interface to FADAPro is implemented in the [MR](https://gitlab.cern.ch/atlas-hgtd/Electronics/fadapro/-/merge_requests/9){target="_blank"}, documented in [FADAPro docs on `DB_interface.py`](https://hgtd-fadapro.docs.cern.ch/commandlist/#upload-to-database){target="_blank"}.
 
-Flex tail measurement uploads are implemented [with the CLI script `upload-FlexTail-measurements`](../use_cases/FT_upload_instructions.md).
+Flex tail measurement uploads are implemented [with the CLI script `upload-FlexTail-measurement`](../use_cases/FT_upload_instructions.md).
 
 ## pre-commit
 
@@ -48,7 +48,9 @@ pre-commit run --all-files
 
 ## Contributing
 
-### Firs time contributor?
+Guidelines are available under [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+### First time contributor?
 
 If you are developing features yourself or want to resolve an issue, please [Fork](https://gitlab.cern.ch/anstein/hgtd-tools/-/forks/new){target="_blank"} this repository and then submit a [Merge Request](https://gitlab.cern.ch/anstein/hgtd-tools/-/merge_requests/new){target="_blank"} to the [master branch](https://gitlab.cern.ch/anstein/hgtd-tools){target="_blank"}. Should you have a private fork (not recommended, as the main repo is by now public), add `anstein` as a member of your private fork with at least `Reporter` rights, such that during MR review, your reviewer can see the pipelines in your fork. If you give `Developer` rights, this will allow `anstein` to also push co-authored commits into your development-branch to ease the MR review and merging.
 

@@ -87,6 +87,7 @@ nav = [
     ]},
     {"Development" = [
         "development/dev.md",
+        {"Contributing" = "CONTRIBUTING.md"},
         "development/testing.md",
         "development/github_pull_requests.md",
         "development/procedure_new_release.md",
