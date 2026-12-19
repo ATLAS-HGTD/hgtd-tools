@@ -16,6 +16,8 @@ This software follows the [HGTD Detector Naming Conventions for the surface asse
 
 Please check the [install](getting_started/install.md) guide for installing hgtd-tools the first time or the [update page](getting_started/update.md) when updating it.
 
+Want to try hgtd-tools first, without touching the ProdDB? The [offline mode](getting_started/offline_mode.md) runs the GUI and every script on a fake ProdDB on your computer, filled with realistic demo data. No CERN login is needed, and nothing is ever sent to the real database.
+
 ## Features
 
 The following overview lists the implemented features of `hgtd-tools` and links to more detailed documentation on specific aspects.
@@ -54,15 +56,40 @@ The following overview lists the implemented features of `hgtd-tools` and links 
         - runner script producing overviews / reports: [yields with CLI script `report-stats`](reporting/report_stats.md), [module/hybrid accounting per site with CLI script `module-sites-hybrids`](reporting/module_sites_hybrids.md), [relation validation with CLI script `order`](reporting/order.md), [detector parts tree recursive traversal with CLI script `tree`](reporting/tree.md)
         - note: all CI scripts can also be used locally!
     - Ad-hoc counting and relation checks per kind of part [with CLI script `hgtd-count`](use_cases/count.md), sharing its validation logic with `order` (not run in CI, more for quick queries in command line locally)
-    - Flex Tail upload [with CLI script `upload-FlexTail-measurements`](use_cases/FT_upload_instructions.md)
+    - Flex Tail upload [with CLI script `upload-FlexTail-measurement`](use_cases/FT_upload_instructions.md)
     - Module and SU geometry plotting [with CLI script `plot-MO-SU-geo`](use_cases/module_SU_plotting.md)
     - Shipment preparation with recursive part collection [with CLI script `clever-ship`](use_cases/clever_ship.md)
     - Shipment reception, moving parts to their destination [with CLI script `receive-shipment`](use_cases/receive_shipment.md)
     - AI-based image recognition of flex tail serial numbers [with CLI scripts `scan-ft-sn` and `review-ft-sn`](use_cases/ai_based_ft_sn_scan.md)
 
+??? success "Offline mode and automated tests"
+    - [Offline mode](getting_started/offline_mode.md): the GUI and every script work on a fake ProdDB on your computer, filled with realistic demo data, for training, trying out a workflow, or development. Switch it on with `HGTD_TOOLS_OFFLINE=1`, `hgtd-tools --offline` or `hgtd-tools offline run <script>`. Changes are kept between runs, and `hgtd-tools offline reset` starts over from the demo data.
+    - [Automated tests](development/testing.md) with pytest for the GUI logic and the real GUI window, slots and Flex Tails, hybrid matching, shipments, reporting and the offline mode. They run in CI on every merge request and never reach the ProdDB.
+
 ## Quickstart
 
-If you walked through the [install](getting_started/install.md) guide and you activated the your `hgtd` environment, the following tools will be available:
+If you walked through the [install](getting_started/install.md) guide and you activated your `hgtd` environment, the following tools will be available:
+
+??? tip "Trying the tools offline, on demo data, before touching the ProdDB"
+
+    The offline mode answers every ProdDB request from a fake database on your computer, filled with realistic demo data: Hybrids waiting for pairing at every module assembly site, assembled Modules, a loaded Detector Unit at CERN with Flex Tails to connect, and a shipment on its way from IHEP to Mainz. Any password works, and nothing is sent to the real ProdDB. For more information, please read [Offline mode](getting_started/offline_mode.md).
+
+    ```shell
+    # the GUI
+    hgtd-tools --offline
+
+    # any script, on any platform
+    hgtd-tools offline run hybridmatch --location mainz
+    hgtd-tools offline run receive-shipment --tracking-number DEMO-DHL-0001 -u <your-username>
+
+    # or for the whole terminal session (Linux / macOS)
+    export HGTD_TOOLS_OFFLINE=1
+
+    # start again from the demo data
+    hgtd-tools offline reset
+    ```
+
+    Changes are kept between runs, so you can try a whole workflow: reserve serial numbers, assemble a Module, ship it with `clever-ship` and receive it with `receive-shipment`.
 
 ??? tip "Using the `SN-reservation` script to reserve serial numbers or register parts from a CSV"
 
@@ -302,7 +329,7 @@ If you walked through the [install](getting_started/install.md) guide and you ac
 
 ## Contributing
 
-If you are planning to contribute, check out the [developer instructions](development/dev.md).
+If you are planning to contribute, check out the [developer instructions](development/dev.md). Before opening a merge request, run the test suite with `pytest` as described in [Automated tests](development/testing.md); it needs no ProdDB access.
 
 For any problems, do not hesitate to ask on [mattermost](https://mattermost.web.cern.ch/atlas-hgtd/channels/hgtd-tools-support){target="_blank"} or open an [Issue](https://gitlab.cern.ch/anstein/hgtd-tools/-/issues){target="_blank"} after checking the existing issues.
 
