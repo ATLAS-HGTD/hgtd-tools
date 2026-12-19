@@ -25,6 +25,10 @@ Please consult the documentation on [https://hgtd-tools.docs.cern.ch/](https://h
 
 ---
 
+Issues and merge requests are welcome on [CERN GitLab](https://gitlab.cern.ch/anstein/hgtd-tools). **No CERN account?** Use the GitHub mirror [ATLAS-HGTD/hgtd-tools](https://github.com/ATLAS-HGTD/hgtd-tools) to open [issues](https://github.com/ATLAS-HGTD/hgtd-tools/issues) and [pull requests](https://github.com/ATLAS-HGTD/hgtd-tools/pulls); the maintainer takes pull requests over to GitLab. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit changes.
+
+---
+
 HGTD Tools is now on Zenodo, with a persistent [Zenodo DOI identifier](https://doi.org/10.5281/zenodo.20774012) which updates with each new version.
 
 ```
