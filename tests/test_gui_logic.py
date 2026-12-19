@@ -1,21 +1,38 @@
 """Tests for hgtd_tools.app.gui_logic against an in-memory ProdDB."""
 
+import functools
 import subprocess
 import sys
+from collections import defaultdict
 
 import pytest
 import requests
 from fake_proddb import FakeProdDB
+from fake_records import flex_tail_sn, loaded_slot
 
 from hgtd_tools import data, util
 from hgtd_tools.app import gui_logic as logic
 
 USER = "jdoe"
+SLOT_SN = "V2:L2:Q1:R9:M6"  # a BO05 slot, PEB 3B, FT category 51
+
+_read_slot_table = util.get_relevant_parts  # the real reader, before any test patches util
+
+
+@functools.cache
+def _slot_table():
+    """The bundled slot table, read once per test run: every read takes seconds."""
+    return _read_slot_table("Slot", getFullAttributes=True, useLocal=True)[0]
 
 
 @pytest.fixture
 def db(monkeypatch):
-    return FakeProdDB().install(monkeypatch)
+    fake = FakeProdDB().install(monkeypatch)
+    # the fake serves Slots from the bundled table; hand it the copy already read
+    monkeypatch.setattr(
+        fake, "_real_get_relevant_parts", lambda *a, **k: (_slot_table(), "200: Local File")
+    )
+    return fake
 
 
 def run(plan):
@@ -68,6 +85,23 @@ def test_ft_requirement_per_vessel():
     odd = logic.ft_requirement_for_slot({**slot, "PEB_type": "2B"}, "D")
     assert odd.generation_label is None and odd.ft_filter == ""
     assert odd.type_label == "12 (100.0 mm)"
+
+
+@pytest.mark.parametrize(
+    "vessel,peb_type,fits,does_not_fit",
+    [
+        ("1", "2F", "20WFTSM1F", "20WFTSP1F"),  # production only
+        ("M", "2F", "20WFTSP1F", "20WFTSM1F"),  # Module 0: pre-production only
+        ("D", "3F", "20WFTGP1F", "20WFTG12F"),  # demonstrator V2 (PEB 3F): pre-production
+        ("D", "1F", "20WFTG12F", "20WFTGP1F"),  # demonstrator V1 (PEB 1F): old generations
+    ],
+)
+def test_ft_generation_follows_vessel(vessel, peb_type, fits, does_not_fit):
+    slot = {"PEB_type": peb_type, "FT_length_category": 40, "FT_Length_mm": 341.7}
+    req = logic.ft_requirement_for_slot(slot, vessel)
+    assert logic.ft_fits_requirement(f"{fits}40001", req.ft_filter)
+    assert not logic.ft_fits_requirement(f"{does_not_fit}40001", req.ft_filter)
+    assert not logic.ft_fits_requirement(f"{fits}41001", req.ft_filter)  # wrong length
 
 
 def test_point_in_rect_edges():
@@ -167,6 +201,26 @@ def test_fetch_du_state(db):
     assert logic.fetch_du_state("nonsense", du).du_type is None
 
 
+def test_fetch_ft_choices_by_generation_category_and_connection(db):
+    slot = _real_slot(SLOT_SN)
+    req = logic.ft_requirement_for_slot(slot, "2")
+    fts = {
+        "china": db.add_part("Flex Tail", flex_tail_sn(51, 1, "C")),
+        "germany": db.add_part("Flex Tail", flex_tail_sn(51, 2, "G")),
+        "connected": db.add_part("Flex Tail", flex_tail_sn(51, 3, "S")),
+        "too_short": db.add_part("Flex Tail", flex_tail_sn(52, 4, "C")),
+        "preprod": db.add_part("Flex Tail", flex_tail_sn(51, 5, "C", "P1F")),
+    }
+    db.relate(fts["connected"], db.add_part("Slot", SLOT_SN, part_id=slot["part_id"]))
+
+    all_fitting = logic.fetch_ft_choices(req.ft_filter, None, "All FTs")
+    assert set(all_fitting.part_ids) == {fts["china"], fts["germany"], fts["connected"]}
+    free = logic.fetch_ft_choices(req.ft_filter, None, "Not yet connected FTs")
+    assert set(free.part_ids) == {fts["china"], fts["germany"]}
+    german = logic.fetch_ft_choices(req.ft_filter, "FTG", "Not yet connected FTs")
+    assert german.part_ids == (fts["germany"],)
+
+
 def test_api_errors_become_api_failure(monkeypatch):
     def boom(*a, **k):
         raise util.requests.exceptions.ConnectionError("down")
@@ -262,7 +316,12 @@ def detector(db, monkeypatch):
 
 
 def _slots():
-    return util.get_relevant_parts("Slot", getFullAttributes=True, useLocal=True)[0]
+    return _slot_table()
+
+
+def _parents(db, part_id, kind="all"):
+    """{parent part_id: position} of a part."""
+    return {r["part_parent"]["part_id"]: r["position"] for r in db.parents_of(part_id, kind)}
 
 
 def test_place_du_validation(db, detector):
@@ -337,12 +396,11 @@ def test_place_peb_rules(db, detector):
 
 
 def _real_slot(sn):
-    slots, _ = util.get_relevant_parts("Slot", getFullAttributes=True, useLocal=True)
-    return logic.find_slot(slots, sn)
+    return logic.find_slot(_slot_table(), sn)
 
 
 def test_slot_rewiring_post_before_delete_and_drop_unmatched(db):
-    slots, _ = util.get_relevant_parts("Slot", getFullAttributes=True, useLocal=True)
+    slots = _slots()
     target = next(s for s in slots if s["Vessel"] == "2" and s["SU_type"] == "BO05")
     du = db.add_part("Detector Unit", "20WDUBO050001")
     mo = db.add_part("Module", "MO1")
@@ -397,8 +455,13 @@ def test_add_ft_checks_everything_before_writing(db, detector):
     plan = logic.plan_add_ft(ft_sn, ft, slot, req.ft_filter, USER)
     assert plan.confirmation is None
     run(plan)
-    parents = {r["part_parent"]["part_id"] for r in db.parents_of(ft)}
-    assert parents == {slot["part_id"], mo, du, peb}
+    assert _parents(db, ft) == {
+        slot["part_id"]: "",
+        mo: "",
+        du: "R2M2",  # the FT sits where its module sits on the DU
+        peb: "V2L2Q1",  # and on the PEB of the quadrant
+    }
+    assert all(p["record_insertion_user"] == USER for p in db.posts)
 
 
 def test_add_ft_wrong_generation(db):
@@ -408,16 +471,130 @@ def test_add_ft_wrong_generation(db):
         logic.plan_add_ft("20WFTCP1F510001", 1, slot, req.ft_filter, USER)
 
 
+def test_add_ft_to_occupied_slot_overwrites_after_confirmation(db, detector):
+    here = loaded_slot(db, _real_slot(SLOT_SN), detector)
+    req = logic.ft_requirement_for_slot(here.slot, "2")
+    old_sn, new_sn = flex_tail_sn(51, 1), flex_tail_sn(51, 2, "G")
+    old, new = db.add_part("Flex Tail", old_sn), db.add_part("Flex Tail", new_sn)
+    run(logic.plan_add_ft(old_sn, old, here.slot, req.ft_filter, USER))
+    assert len(_parents(db, old)) == 4
+
+    plan = logic.plan_add_ft(new_sn, new, here.slot, req.ft_filter, USER)
+    assert old_sn in plan.confirmation.prompt
+    assert f"Slot {SLOT_SN} is still occupied by {old_sn}" in plan.confirmation.decline_message
+    assert plan.steps[0] == logic.Step("delete_parents", old)
+    n_posts = len(db.posts)
+    run(plan)
+    assert _parents(db, old) == {}  # loses slot, module, DU and PEB together
+    assert set(_parents(db, new)) == {here.slot["part_id"], here.module, here.du, here.peb}
+    assert len(db.posts) == n_posts + 4
+
+
+@pytest.mark.parametrize(
+    "peb_type,peb_quadrant",
+    [("3F", "V2L2Q1"), ("3B", "V2L2Q2")],  # wrong type here / right type, wrong quadrant
+)
+def test_add_ft_needs_the_right_peb_in_the_same_quadrant(db, detector, peb_type, peb_quadrant):
+    here = loaded_slot(db, _real_slot(SLOT_SN), detector, peb_type=peb_type)
+    db.relations = [r for r in db.relations if r["part"]["part_id"] != here.peb]
+    db.relate(here.peb, detector, peb_quadrant)
+    ft_sn = flex_tail_sn(51)
+    ft = db.add_part("Flex Tail", ft_sn)
+    req = logic.ft_requirement_for_slot(here.slot, "2")
+    with pytest.raises(logic.RelationRefused, match="no PEB"):
+        logic.plan_add_ft(ft_sn, ft, here.slot, req.ft_filter, USER)
+    assert db.posts == []
+
+
+def test_add_ft_wrong_length_is_refused_before_any_lookup(db, monkeypatch):
+    slot = _real_slot(SLOT_SN)
+    req = logic.ft_requirement_for_slot(slot, "2")
+
+    def no_lookups(*args, **kwargs):
+        raise AssertionError("looked up relations for an FT that cannot fit")
+
+    monkeypatch.setattr(util, "get_children", no_lookups)
+    monkeypatch.setattr(util, "get_parents", no_lookups)
+    with pytest.raises(logic.RelationRefused, match="category"):
+        logic.plan_add_ft(flex_tail_sn(50), 1, slot, req.ft_filter, USER)
+
+
+def _load_du(db, detector, du_type, vlq):
+    """A DU of `du_type` placed at `vlq`, with a module at every position, and its slots."""
+    for s in _slot_table():
+        if (s["Vessel"], str(s["Layer"]), str(s["Quadrant"])) == vlq and s[
+            "part_id"
+        ] not in db.parts:
+            db.add_part("Slot", s["part_serial_number"], part_id=s["part_id"])
+    du = db.add_part("Detector Unit", f"20WDU{du_type}0001")
+    db.relate(du, detector, "V{}L{}Q{}".format(*vlq))
+    modules = {}
+    for i, m in enumerate(data.allDUs[du_type]):
+        mo = db.add_part("Module", f"20WMOMM1{i:06d}")
+        db.relate(mo, du, m["slot"])
+        modules[m["slot"]] = mo
+    return du, modules
+
+
+def _slot_geometry(slot_id):
+    slot = next(s for s in _slot_table() if s["part_id"] == slot_id)
+    return (
+        slot["Vessel"],
+        str(slot["Layer"]),
+        str(slot["Quadrant"]),
+        slot["SU_type"],
+        f"R{slot['SU_Row']}M{slot['SU_Module']}",
+    )
+
+
+def test_slot_rewiring_puts_every_module_of_a_du_into_its_own_slot(db, detector):
+    du, modules = _load_du(db, detector, "BO05", ("2", "2", "1"))
+    _load_du(db, detector, "BO05", ("2", "2", "2"))  # the slots of the next quadrant
+    module_rels = lambda: db.children_of(du, "Module")  # noqa: E731
+
+    plan = logic.plan_slot_rewiring(module_rels(), _slots(), ("2", 2, 1), "BO05", USER)
+    assert plan.warnings == []
+    assert [s.action for s in plan.steps] == ["post"] * len(modules)
+    run(plan)
+    for position, mo in modules.items():
+        (slot_id,) = _parents(db, mo, "Slot")
+        assert _slot_geometry(slot_id) == ("2", "2", "1", "BO05", position)
+    assert logic.plan_slot_rewiring(module_rels(), _slots(), ("2", 2, 1), "BO05", USER).steps == []
+
+    # the DU moves one quadrant over: per module, post the new slot before deleting the old
+    moved = logic.plan_slot_rewiring(module_rels(), _slots(), ("2", 2, 2), "BO05", USER)
+    assert [s.action for s in moved.steps] == ["post", "delete_record"] * len(modules)
+    run(moved)
+    for position, mo in modules.items():
+        (slot_id,) = _parents(db, mo, "Slot")
+        assert _slot_geometry(slot_id) == ("2", "2", "2", "BO05", position)
+
+
+def test_flex_tails_for_a_whole_du(db, detector):
+    """Every module of a DU gets an FT of its own slot's length category."""
+    du, modules = _load_du(db, detector, "BO05", ("2", "2", "1"))
+    run(logic.plan_slot_rewiring(db.children_of(du, "Module"), _slots(), ("2", 2, 1), "BO05", USER))
+    peb = db.add_part("PEB", "20WPEB0003B01")
+    db.relate(peb, detector, "V2L2Q1")
+
+    for n, mo in enumerate(modules.values(), start=1):
+        (slot_id,) = _parents(db, mo, "Slot")
+        slot = next(s for s in _slot_table() if s["part_id"] == slot_id)
+        req = logic.ft_requirement_for_slot(slot, "2")
+        ft_sn = flex_tail_sn(slot["FT_length_category"], n)
+        ft = db.add_part("Flex Tail", ft_sn)
+        run(logic.plan_add_ft(ft_sn, ft, slot, req.ft_filter, USER))
+        assert _parents(db, ft) == {slot_id: "", mo: "", du: _parents(db, mo)[du], peb: "V2L2Q1"}
+    assert len(db.children_of(peb, "Flex Tail")) == len(modules)
+
+
 # --- slot table consistency ----------------------------------------------------------------
 
 
 def _slot_table_problems():
     """(ambiguous DU positions, DU positions without a slot) in the bundled slot table."""
-    from collections import defaultdict
-
-    slots, _ = util.get_relevant_parts("Slot", getFullAttributes=True, useLocal=True)
     by_key = defaultdict(list)
-    for s in slots:
+    for s in _slot_table():
         key = (s["Vessel"], s["Layer"], s["Quadrant"], s["SU_type"], s["SU_Row"], s["SU_Module"])
         by_key[key].append(s["part_serial_number"])
     ambiguous = {k: v for k, v in by_key.items() if len(v) > 1}
@@ -433,6 +610,37 @@ def _slot_table_problems():
 def test_slot_table_maps_each_du_position_to_exactly_one_slot():
     ambiguous, missing = _slot_table_problems()
     assert not ambiguous and not missing
+
+
+def test_slot_sn_encodes_its_own_geometry():
+    slots = _slot_table()
+    for s in slots:
+        sn = logic.combined_slot_sn(s["Vessel"], s["Layer"], s["Quadrant"], s["Row"], s["Module"])
+        assert sn == s["part_serial_number"]
+    assert len({s["part_id"] for s in slots}) == len(slots)
+
+
+def test_full_detector_ft_category_orders_ft_lengths():
+    """Vessels 1 and 2: category 1 is the longest FT, 62 the shortest, no overlap."""
+    lengths = defaultdict(list)
+    for s in _slot_table():
+        if s["Vessel"] in ("1", "2"):
+            lengths[s["FT_length_category"]].append(s["FT_Length_mm"])
+    assert sorted(lengths) == list(range(1, 63))
+    for cat in range(1, 62):
+        assert min(lengths[cat]) > max(lengths[cat + 1]), cat
+
+
+def test_every_slot_has_an_ft_rule_that_a_real_ft_satisfies():
+    for s in _slot_table():
+        req = logic.ft_requirement_for_slot(s, s["Vessel"])
+        assert req.ft_filter, s["part_serial_number"]
+        generations, category = logic.parse_ft_filter(req.ft_filter)
+        assert category == s["FT_length_category"]
+        for gen in generations:
+            ft = f"{gen}{category:02d}001"
+            assert util.check_SN_valid(ft)[0], ft
+            assert logic.ft_fits_requirement(ft, req.ft_filter)
 
 
 def test_network_is_blocked(no_network):
