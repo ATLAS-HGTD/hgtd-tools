@@ -754,6 +754,10 @@ def plan_add_ft(ft_sn, ft_id, slot, ft_filter, user):
     """DA-FT: FT -> Slot, and from there to the slot's Module(s), their DU(s)
     and the PEB of the right type in the same quadrant.
 
+    Positions of the new relations:
+      FT -> Slot, FT -> Module: empty
+      FT -> Detector Unit, FT -> PEB: the module's local position on its DU (RxMy)
+
     All preconditions are checked before anything is written.
     """
     refuse = "You can not connect this FT to the selected slot.\n"
@@ -777,6 +781,14 @@ def plan_add_ft(ft_sn, ft_id, slot, ft_filter, user):
         du_rels = get_parents(module_id, of_kind="Detector Unit", context=_FETCH_CONTEXT)
         if not du_rels:
             raise RelationRefused(refuse + "There is no detector unit on the cooling plate!")
+        # the module's local position on its DU (RxMy); the FT gets it on the DU and the PEB
+        local_positions = {str(r["position"]) for r in du_rels}
+        if len(local_positions) != 1:
+            raise RelationRefused(
+                refuse + f"Module {m['part']['serial_number']} sits on its Detector Unit(s) "
+                f"at more than one position ({', '.join(sorted(local_positions))})."
+            )
+        (local_position,) = local_positions
         for du_rel in du_rels:
             posts.append(
                 _post(
@@ -798,7 +810,7 @@ def plan_add_ft(ft_sn, ft_id, slot, ft_filter, user):
         )
         if peb is None:
             raise RelationRefused(refuse + "There is no PEB on the cooling plate!")
-        posts.append(_post(relation_payload(ft_id, peb["part"]["part_id"], user, peb["position"])))
+        posts.append(_post(relation_payload(ft_id, peb["part"]["part_id"], user, local_position)))
 
     if not occupying:
         return RelationPlan(steps=posts)

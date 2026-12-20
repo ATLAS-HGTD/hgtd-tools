@@ -459,7 +459,7 @@ def test_add_ft_checks_everything_before_writing(db, detector):
         slot["part_id"]: "",
         mo: "",
         du: "R2M2",  # the FT sits where its module sits on the DU
-        peb: "V2L2Q1",  # and on the PEB of the quadrant
+        peb: "R2M2",  # and the same local position on the PEB (docs: gui_relations.md)
     }
     assert all(p["record_insertion_user"] == USER for p in db.posts)
 
@@ -517,6 +517,18 @@ def test_add_ft_wrong_length_is_refused_before_any_lookup(db, monkeypatch):
     monkeypatch.setattr(util, "get_parents", no_lookups)
     with pytest.raises(logic.RelationRefused, match="category"):
         logic.plan_add_ft(flex_tail_sn(50), 1, slot, req.ft_filter, USER)
+
+
+def test_add_ft_refuses_a_module_at_two_positions_on_its_du(db, detector):
+    """The FT takes the module's local position on the DU and the PEB; it must be unique."""
+    here = loaded_slot(db, _real_slot(SLOT_SN), detector)
+    db.relate(here.module, here.du, "R3M3")  # a second, contradicting DU position
+    ft_sn = flex_tail_sn(51)
+    ft = db.add_part("Flex Tail", ft_sn)
+    req = logic.ft_requirement_for_slot(here.slot, "2")
+    with pytest.raises(logic.RelationRefused, match=r"more than one position \(R2M2, R3M3\)"):
+        logic.plan_add_ft(ft_sn, ft, here.slot, req.ft_filter, USER)
+    assert db.posts == []
 
 
 def _load_du(db, detector, du_type, vlq):
@@ -584,7 +596,8 @@ def test_flex_tails_for_a_whole_du(db, detector):
         ft_sn = flex_tail_sn(slot["FT_length_category"], n)
         ft = db.add_part("Flex Tail", ft_sn)
         run(logic.plan_add_ft(ft_sn, ft, slot, req.ft_filter, USER))
-        assert _parents(db, ft) == {slot_id: "", mo: "", du: _parents(db, mo)[du], peb: "V2L2Q1"}
+        position = _parents(db, mo)[du]  # the module's local position RxMy on the DU
+        assert _parents(db, ft) == {slot_id: "", mo: "", du: position, peb: position}
     assert len(db.children_of(peb, "Flex Tail")) == len(modules)
 
 

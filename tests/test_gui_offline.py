@@ -88,5 +88,5 @@ def test_offline_gui_loads_the_demo_data_and_writes_to_it(app):
         ("V2:L2:Q1:R9:M6", ""),
         ("20WMOMP1000101", ""),
         ("20WDUMM1BO0501", "R2M2"),
-        ("20WPEHM1G3B001", "V2L2Q1"),
+        ("20WPEHM1G3B001", "R2M2"),  # local position RxMy, as on the DU
     }
