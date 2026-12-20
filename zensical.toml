@@ -94,6 +94,16 @@ nav = [
         "development/docker.md",
         "development/dev_help.md",
         "development/debug_client_secret.md",
+    ]},
+    {"API reference" = [
+        {"Overview" = "reference/index.md"},
+        "reference/api.md",
+        "reference/util.md",
+        "reference/offline.md",
+        "reference/parts_query.md",
+        "reference/relation_validation.md",
+        "reference/plotter.md",
+        "reference/gui_logic.md",
     ]}
 ]
 
@@ -117,6 +127,20 @@ extra_javascript = [
     "javascripts/mathjax.js",
     "https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js"
 ]
+
+# ----------------------------------------------------------------------------
+# API reference, generated from the docstrings (mkdocstrings, Google style)
+# ----------------------------------------------------------------------------
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["src"]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "google"
+show_source = false
+show_root_heading = true
+members_order = "source"
+filters = ["!^_"]
+docstring_options = { warn_missing_types = false }
 
 # ----------------------------------------------------------------------------
 # Section for configuring theme options

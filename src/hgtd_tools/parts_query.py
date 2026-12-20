@@ -224,10 +224,22 @@ def classify_outcomes(raw, mode_alias):
 
 
 def outcome_of(outcomes, part):
+    """Validation outcome of a part: `"connected"`, `"new"` or `"failed"` (also if the
+    part was not validated).
+    """
     return (outcomes or {}).get(int(part["part_id"]), ("failed", []))[0]
 
 
 def counts_for(parts_all, valid, invalid, fake, outcomes=None, validate=False):
+    """Count total, valid, invalid and fake serial numbers.
+
+    With `validate=True`, the valid ones are also split by validation outcome into
+    `valid_connected`, `valid_new` and `valid_failed`.
+
+    Examples:
+        >>> counts_for([a, b, c], valid=[a, b], invalid=[c], fake=[])
+        {'total': 3, 'valid': 2, 'invalid': 1, 'fake': 0}
+    """
     counts = {
         "total": len(parts_all),
         "valid": len(valid),
@@ -251,6 +263,15 @@ def _shortname_lookup(mapping):
 
 
 def group_label(part, group_by, inv_manu, inv_loc):
+    """Name of the group a part belongs to: its manufacturer or location short name
+    (or the name from ProdDB if there is no short name), or `"all"` without grouping.
+
+    Args:
+        part: a part record.
+        group_by: `"manufacturer"`, `"location"` or anything else for no grouping.
+        inv_manu: manufacturer id -> short name.
+        inv_loc: location id -> short name.
+    """
     if group_by == "manufacturer":
         ref = part.get("manufacturer") or {}
         mid = str(ref.get("manufacturer_id"))

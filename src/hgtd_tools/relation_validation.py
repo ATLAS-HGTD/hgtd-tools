@@ -1,3 +1,12 @@
+"""Checks that ProdDB relations follow the HGTD assembly rules.
+
+Used through `hgtd_tools.parts_query` (counts with validation, the validation report) and
+by hybrid matching. Relations are checked
+from the parent down to its children and from the child up to its parents: first each kind of
+relation alone, then all relations of a part together. Each check returns what it found
+wrong and why, so the most common mistakes can be reported.
+"""
+
 from hgtd_tools import data, util
 
 # =============================================================================

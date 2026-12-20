@@ -86,6 +86,14 @@ class PartChoices:
 
     @classmethod
     def from_parts(cls, parts):
+        """Build the choices from part records, sorted by serial number.
+
+        Examples:
+            >>> c = PartChoices.from_parts([{"serial_number": "B", "part_id": 2},
+            ...                             {"serial_number": "A", "part_id": 1}])
+            >>> c.sns, c.id_of("B")
+            (('A', 'B'), 2)
+        """
         pairs = util.get_relevant_SNs_and_partIDs(list(parts))
         return cls(
             parts=tuple(parts),
@@ -95,10 +103,12 @@ class PartChoices:
 
     @property
     def chunks(self):
+        """The serial numbers split into pages of 16 for the combobox."""
         return chunk(self.sns)
 
     @property
     def n_pages(self):
+        """Number of pages of the combobox."""
         return len(self.chunks)
 
     def id_of(self, sn):
@@ -143,14 +153,29 @@ def _call(fn, *args, context=None, expected_prefix="200", **kwargs):
 
 
 def get_parents(part_id, of_kind="all", context=None):
+    """`util.get_parents`, but raising `ApiFailure` with `context` as message if it fails.
+
+    Returns:
+        The relation records (without the response text).
+    """
     return _call(util.get_parents, part_id, ofKind=of_kind, context=context)
 
 
 def get_children(part_id, of_kind="all", context=None):
+    """`util.get_children`, but raising `ApiFailure` with `context` as message if it fails.
+
+    Returns:
+        The relation records (without the response text).
+    """
     return _call(util.get_children, part_id, ofKind=of_kind, context=context)
 
 
 def get_parts(kind, context=None, **kwargs):
+    """`util.get_relevant_parts` for `kind`, but raising `ApiFailure` if it fails.
+
+    Returns:
+        The part records (without the response text).
+    """
     return _call(util.get_relevant_parts, kind, context=context, **kwargs)
 
 
@@ -226,6 +251,10 @@ _PC_CONTEXT = "Parents / Children could not be loaded from ProdDB API."
 
 
 def fetch_parent_choices(parent_kind, child_kind, filters):
+    """Parents offered in Module Loading and Detector Assembly, filtered by `filters`.
+
+    For a Detector Unit -> Module relation, the DU type filter applies.
+    """
     parts = get_parts(parent_kind, context=_PC_CONTEXT)
     kwargs = {}
     if parent_kind == "Detector Unit" and child_kind == "Module":
@@ -234,6 +263,12 @@ def fetch_parent_choices(parent_kind, child_kind, filters):
 
 
 def fetch_child_choices(parent_kind, child_kind, filters):
+    """Children offered in Module Loading and Detector Assembly, filtered by `filters`.
+
+    Applies the manufacturer filter for Modules, the type filter for Detector Units and
+    PEBs (a serial number filter takes precedence), and with "Not yet connected
+    children" keeps only parts without any parent.
+    """
     parts = get_parts(child_kind, context=_PC_CONTEXT)
     kwargs = {}
     if parent_kind == "Detector Unit" and child_kind == "Module":
@@ -249,10 +284,14 @@ def fetch_child_choices(parent_kind, child_kind, filters):
 
 
 def du_type_from_sn(sn):
+    """Detector Unit type contained in a serial number, e.g. `"BO05"` for
+    `"20WDUMM1BO0501"`, or `None`.
+    """
     return next((key for key in data.allDUs if key in str(sn)), None)
 
 
 def peb_type_from_sn(sn):
+    """PEB type contained in a serial number, e.g. `"3B"`, or `None`."""
     return next((p for p in data.allPEBs if p in str(sn)), None)
 
 
@@ -271,14 +310,17 @@ class DUState:
 
     @property
     def slots(self):
+        """Module positions (slots) of this DU type, from `data.allDUs`; empty if unknown."""
         return data.allDUs[self.du_type] if self.du_type else []
 
     @property
     def fully_loaded(self):
+        """True if every module position of the DU holds a Module."""
         return self.du_type is not None and len(self.du_module_relations) == len(self.slots)
 
     @property
     def used_positions(self):
+        """Positions (`RxMy`) on the DU that already hold a Module."""
         return [str(r["position"]) for r in self.du_module_relations]
 
 
@@ -378,10 +420,17 @@ _FT_GEN_PROD = (
 
 
 def combined_slot_sn(vessel, layer, quadrant, row, module):
+    """Serial number of a slot from its global coordinates.
+
+    Examples:
+        >>> combined_slot_sn("2", 2, 1, 9, 6)
+        'V2:L2:Q1:R9:M6'
+    """
     return f"V{vessel}:L{layer}:Q{quadrant}:R{row}:M{module}"
 
 
 def find_slot(slots, slot_sn):
+    """The slot with serial number `slot_sn` in the slot table `slots`, or `None`."""
     return next((s for s in slots or [] if str(s["part_serial_number"]) == str(slot_sn)), None)
 
 
@@ -395,6 +444,23 @@ class FtRequirement:
 
 
 def ft_requirement_for_slot(slot, vessel):
+    """Which Flex Tails fit a slot: generation and length category.
+
+    The generation depends on the vessel: production FTs on the full detector
+    (vessels 1 and 2), pre-production FTs on Module 0 (`"M"`), and on the demonstrator
+    (`"D"`) those of its PEB type. The length category comes from the slot table.
+
+    Args:
+        slot: row of the slot table (`util.get_relevant_parts("Slot", ...)`).
+        vessel: `"1"`, `"2"`, `"M"` or `"D"`.
+
+    Returns:
+        An `FtRequirement`; its `ft_filter` is `""` where no rule applies.
+
+    Examples:
+        >>> ft_requirement_for_slot(find_slot(slots, "V2:L2:Q1:R9:M6"), "2").ft_filter
+        '20WFTCM1F/20WFTSM1F/20WFTGM1F/20WFTMM1F+51'
+    """
     if vessel == "D":
         # Demonstrator V1 sits on PEB 1F, V2 on PEB 3F
         gen = {"1F": _FT_GEN_DEMO_V1, "3F": _FT_GEN_PREPROD}.get(slot["PEB_type"])
@@ -428,6 +494,13 @@ def ft_fits_requirement(ft_sn, ft_filter):
 
 
 def fetch_ft_choices(ft_filter, sn_filter, ft_conn):
+    """Flex Tails that fit an FT requirement, as offered in Detector Assembly: FT.
+
+    Args:
+        ft_filter: `FtRequirement.ft_filter` of the slot.
+        sn_filter: extra substring of the serial number, or `None`.
+        ft_conn: `"Not yet connected FTs"` to keep only FTs without a slot.
+    """
     parts = get_parts("Flex Tail", context="Slots / FT could not be loaded from ProdDB API.")
     gens, category = parse_ft_filter(ft_filter)
     return PartChoices.from_parts(
@@ -442,6 +515,7 @@ def fetch_ft_choices(ft_filter, sn_filter, ft_conn):
 
 
 def fetch_ft_slot_relations(ft_part_id):
+    """Relations of a Flex Tail to its slot(s)."""
     return get_parents(
         ft_part_id,
         of_kind="Slot",
@@ -458,6 +532,10 @@ _MA_CONN_OFF = {"Module": "No filter"}  # all child branches use "All children"
 
 @dataclass(frozen=True)
 class MABranchFilter:
+    """Filters of one Module Assembly combobox: location, manufacturer (Modules only),
+    connection status and serial number substring.
+    """
+
     location: str | None = None
     manufacturer: str | None = None  # only used for the Module branch
     connection: str | None = None
@@ -471,10 +549,12 @@ class MAFilters:
     branches: dict = field(default_factory=dict)
 
     def get(self, branch):
+        """The filter of one branch, or an empty filter."""
         return self.branches.get(branch, MABranchFilter())
 
 
 def ma_branches(update):
+    """The Module Assembly branches to update: all of them for `"all"`, else just `update`."""
     return list(MA_BRANCHES) if update == "all" else [update]
 
 
@@ -534,6 +614,10 @@ def fetch_ma_choices(filters, update="all"):
 
 @dataclass
 class ModuleChildren:
+    """A Module's child relations, sorted: Module Flex, Hybrid at HV, Hybrid at LV, Hybrid
+    without or with an invalid position, and anything unexpected; plus a text for the user.
+    """
+
     module_flex: list = field(default_factory=list)
     hy_hv: list = field(default_factory=list)
     hy_lv: list = field(default_factory=list)
@@ -585,6 +669,7 @@ def classify_module_children(relations):
 
 
 def fetch_module_children(module_part_id):
+    """Read a Module's children and sort them with `classify_module_children`."""
     return classify_module_children(
         get_children(
             module_part_id, context="Module relations could not be loaded from ProdDB API."
@@ -621,6 +706,16 @@ class Confirmation:
 
 @dataclass
 class RelationPlan:
+    """Writes planned by a `plan_*` function, to be run by `execute_plan`.
+
+    Attributes:
+        steps: the `Step`s, in order.
+        confirmation: what the user must confirm before an overwrite, or `None`.
+        warnings: problems the user should know about, not blocking the plan.
+        rewire_vlq: after placing a DU, the `(vessel, layer, quadrant)` whose slots must be
+            rewired.
+    """
+
     steps: list
     confirmation: Confirmation | None = None
     warnings: list = field(default_factory=list)
@@ -629,6 +724,16 @@ class RelationPlan:
 
 
 def relation_payload(child_id, parent_id, user, position=""):
+    """Payload for a new relation from `child_id` to `parent_id` at `position`.
+
+    Raises:
+        RelationRefused: if no user is logged in.
+
+    Examples:
+        >>> relation_payload(123, 456, "jdoe", "HV")
+        {'position': 'HV', 'is_record_deleted': 'F', 'part': 123, 'part_parent': 456,
+         'record_insertion_user': 'jdoe'}
+    """
     if not user:
         raise RelationRefused("No user is logged in, so nothing was written to ProdDB API.")
     return {
@@ -679,6 +784,7 @@ def execute_plan(plan):
 
 
 def plan_delete_parents(part_id, of_kind="all"):
+    """Plan to delete all relations of a part to its parents (of one kind)."""
     return RelationPlan(steps=[Step("delete_parents", part_id, of_kind)])
 
 

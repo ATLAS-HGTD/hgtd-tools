@@ -66,6 +66,7 @@ def enable(db_path=None):
 
 
 def disable():
+    """Turn offline mode off for this process and for processes it starts."""
     global _forced, _backend
     _forced = False
     os.environ.pop(ENV_FLAG, None)
@@ -172,12 +173,14 @@ class OfflineProdDB:
         self._mtime = self.path.stat().st_mtime_ns
 
     def replace_state(self, state):
+        """Replace the whole fake database by `state` and save it."""
         with self._lock:
             self._state = state
             self._save()
 
     @property
     def state(self):
+        """The fake database as a dict (parts, relations, shipments, views), loaded from disk."""
         with self._lock:
             self._load()
             return self._state
@@ -243,6 +246,17 @@ class OfflineProdDB:
     # --- GET ----------------------------------------------------------------------
 
     def get(self, endpoint):
+        """Answer a GET request for an API endpoint, like ProdDB would.
+
+        Args:
+            endpoint: the path with query string, e.g. `"/parentslist/123"`.
+
+        Returns:
+            `(json, response_text)`, as `api.fetch_information` returns them.
+
+        Raises:
+            requests.HTTPError: for an endpoint the fake database does not know (404).
+        """
         with self._lock:
             self._load()
             url = urlsplit(endpoint)
@@ -311,6 +325,11 @@ class OfflineProdDB:
     # --- POST / PUT / DELETE ---------------------------------------------------------
 
     def post(self, endpoint, payload, files=None):
+        """Answer a POST request (new relation, part, shipment, ...) and save the database.
+
+        Returns:
+            `(json, "201, Created")`.
+        """
         with self._lock:
             self._load()
             path = [p for p in urlsplit(endpoint).path.split("/") if p]
@@ -416,6 +435,7 @@ class OfflineProdDB:
         )
 
     def put(self, endpoint, payload, files=None):
+        """Answer a PUT request (update a part or shipment) and save the database."""
         with self._lock:
             self._load()
             path = [p for p in urlsplit(endpoint).path.split("/") if p]
@@ -463,6 +483,9 @@ class OfflineProdDB:
                     part["location"] = dict(destination)
 
     def delete(self, endpoint):
+        """Answer a DELETE request. Only relations can be deleted; they are marked as deleted
+        (`is_record_deleted = "T"`), like in ProdDB.
+        """
         with self._lock:
             self._load()
             path = [p for p in urlsplit(endpoint).path.split("/") if p]
@@ -482,6 +505,11 @@ class OfflineProdDB:
     # --- overview -------------------------------------------------------------------------
 
     def summary(self):
+        """What the fake database holds, as shown by `hgtd-tools offline status`.
+
+        Returns:
+            `{"parts": {kind: count}, "relations": n_not_deleted, "shipments": n}`.
+        """
         st = self.state
         by_kind = {}
         for p in st["parts"].values():

@@ -1,3 +1,16 @@
+"""Helpers on top of `hgtd_tools.api`: parts, relations, serial numbers, IV curves and shipments.
+
+Most functions return `(data, response_text)`, like `api.fetch_information`. Relation
+records ("partstree" records) have the form
+
+    {"record_id": 5001, "is_record_deleted": "F", "position": "HV",
+     "part": {...child part...}, "part_parent": {...parent part...}}
+
+and part records carry at least `part_id`, `serial_number`, `kind_of_part`, `location`
+and `manufacturer`. Kinds of part are named as in `data.KoPID_from_partKoPName`,
+e.g. `"Module"`, `"Hybrid"`, `"Flex Tail"`.
+"""
+
 import csv
 import json
 import re
@@ -31,6 +44,11 @@ API_ERRORS = (
 
 
 def str2bool(v):
+    """Parse a command-line yes/no value (`"yes"`, `"true"`, `"1"`, `"no"`, ...) into a bool.
+
+    Raises:
+        argparse.ArgumentTypeError: for any other value.
+    """
     if isinstance(v, bool):
         return v
     if v.lower() in ("yes", "true", "t", "y", "1"):
@@ -43,6 +61,8 @@ def str2bool(v):
 
 # from : https://svn.blender.org/svnroot/bf-blender/trunk/blender/build_files/scons/tools/bcolors.py
 class bcolors:
+    """ANSI escape codes for coloured terminal output (`WARNING`, `FAIL`, `ENDC`)."""
+
     WARNING = "\033[93m"
     FAIL = "\033[91m"
     ENDC = "\033[0m"
@@ -50,16 +70,19 @@ class bcolors:
 
 # === Operations with standard objects (lists, dicts, strings etc.)
 def flatten(xss):
+    """Flatten a list of lists by one level: `[[1, 2], [3]]` -> `[1, 2, 3]`."""
     return [x for xs in xss for x in xs]
 
 
 def get_sorted_list_of_lists_by_Nth_column(unsorted_list, column):
+    """Return a copy of `unsorted_list` sorted by the element at index `column` of each row."""
     sortList = unsorted_list.copy()
     sortList.sort(key=lambda x: x[column])
     return sortList
 
 
 def get_relevant_SNs_and_partIDs(partsList):
+    """`[[serial_number, part_id], ...]` of the given part records, sorted by serial number."""
     these_SNs_and_partIDs = get_sorted_list_of_lists_by_Nth_column(
         [[pL["serial_number"], pL["part_id"]] for pL in partsList], 0
     )
@@ -68,7 +91,10 @@ def get_relevant_SNs_and_partIDs(partsList):
 
 # https://stackoverflow.com/a/45287550
 class CustomTextWrapper(textwrap.TextWrapper):
+    """`textwrap.TextWrapper` that keeps the line breaks already in the text."""
+
     def wrap(self, text):
+        """Wrap each line of `text` separately and return all wrapped lines."""
         split_text = text.split("\n")
         lines = [line for para in split_text for line in textwrap.TextWrapper.wrap(self, para)]
         return lines
@@ -76,6 +102,20 @@ class CustomTextWrapper(textwrap.TextWrapper):
 
 ### function to get the first 8 chars of MO SNs
 def get_MO_SN_prefix(site, prod, batch):
+    """First eight characters of a Module serial number for a site, production stage and batch.
+
+    Args:
+        site: assembly site shortname, a key of `data.MO_site_id` (e.g. `"mainz"`);
+            `"test"` gives the `99W` test prefix.
+        prod: production stage, a key of `data.MO_prod_id` (e.g. `"preprod"`).
+        batch: one alphanumeric character.
+
+    Returns:
+        The prefix, e.g. `"20WMOMP1"`; a full Module SN appends a 6-digit counter.
+
+    Raises:
+        RuntimeError: for an unknown site or stage, or an invalid batch.
+    """
     if site not in data.MO_site_id.keys():
         raise RuntimeError(f"Provided site {site} is invalid")
     if prod not in data.MO_prod_id.keys():
@@ -99,6 +139,7 @@ def get_MO_SN_prefix(site, prod, batch):
 
 # === Operations with API or Browser
 def open_webbrowser_with_url(url, debug=False, noExtraPrefix=False):
+    """Open a page of the ProdDB web frontend (or, with `noExtraPrefix`, any URL) in a new tab."""
     if noExtraPrefix:
         if debug:
             print(f">>> Opening {url} in webbrowser...")
@@ -110,6 +151,17 @@ def open_webbrowser_with_url(url, debug=False, noExtraPrefix=False):
 
 
 def delete_children(par_partID, onlyNonDeleted=True, ofKind="all", dryrun=False):
+    """Delete the relations from a part to its children, optionally only those of one kind.
+
+    Args:
+        par_partID: part_id of the parent.
+        onlyNonDeleted: only consider relations that are not deleted yet.
+        ofKind: kind of part of the children, or `"all"`.
+        dryrun: only print what would be deleted.
+
+    Returns:
+        The response text of the last deletion.
+    """
     try:
         partstree, responseText = api.fetch_information(f"/childrenlist/{par_partID}/")
         if onlyNonDeleted:
@@ -133,6 +185,17 @@ def delete_children(par_partID, onlyNonDeleted=True, ofKind="all", dryrun=False)
 
 
 def delete_parents(chi_partID, onlyNonDeleted=True, ofKind="all", dryrun=False):
+    """Delete the relations from a part to its parents, optionally only those of one kind.
+
+    Args:
+        chi_partID: part_id of the child.
+        onlyNonDeleted: only consider relations that are not deleted yet.
+        ofKind: kind of part of the parents, or `"all"`.
+        dryrun: only print what would be deleted.
+
+    Returns:
+        The response text of the last deletion.
+    """
     try:
         partstree, responseText = api.fetch_information(f"/parentslist/{chi_partID}/")
         if onlyNonDeleted:
@@ -156,6 +219,7 @@ def delete_parents(chi_partID, onlyNonDeleted=True, ofKind="all", dryrun=False):
 
 
 def get_info_of_part_id(part_id):
+    """Full record of one part: `(part, response_text)`, from `/part/{part_id}/`."""
     try:
         details, responseText = api.fetch_information(f"/part/{part_id}/")
         return details, responseText
@@ -164,6 +228,7 @@ def get_info_of_part_id(part_id):
 
 
 def get_attributes_of_part_id(part_id):
+    """Attributes stored for one part: `(attributes, response_text)`, from `/partattrlist/`."""
     try:
         attributes, responseText = api.fetch_information(f"/partattrlist/{part_id}/")
         return attributes, responseText
@@ -172,6 +237,7 @@ def get_attributes_of_part_id(part_id):
 
 
 def get_measurement_types_of_module_SN(part_SN):
+    """Measurement (run) types recorded for a Module: `(measurements, response_text)`."""
     try:
         measurements, responseText = api.fetch_information(
             f"/module_threshold_run_type?serial_number={part_SN}"
@@ -182,6 +248,7 @@ def get_measurement_types_of_module_SN(part_SN):
 
 
 def get_SN_of_parts(parts):
+    """Serial numbers of the given part records, in the same order."""
     return [part["serial_number"] for part in parts]
 
 
@@ -246,6 +313,52 @@ def select_parts(
     has_children_ofKind=None,
     connection_predicate=None,
 ):
+    """Filter a list of part records; all given criteria must hold (AND).
+
+    Cheap criteria (location, manufacturer, serial number, version, comment, name label)
+    are applied first. Criteria about relations (`no_parents_ofKind`, `has_children_ofKind`,
+    ...) need one ProdDB request per part and are applied last, in parallel.
+
+    Args:
+        parts: part records, e.g. from `get_relevant_parts`.
+        location_shortname: shortname from `data.relevant_location_IDs_by_shortname`,
+            e.g. `"mainz"`.
+        location_name: exact location name, or `None` / `"All locations"` for any.
+        location_id: location id.
+        manu_shortname: shortname from `data.relevant_manufacturer_IDs_by_shortname`.
+        manu_name: exact manufacturer name, or `None` / `"All manufacturers"` for any.
+        manu_id: manufacturer id.
+        sn_does_include: substring of the serial number.
+        sn_does_include_any: space-separated substrings of the serial number; any one
+            must occur, e.g. `"20WFTCM1F 20WFTGM1F"`.
+        sn_chars_9_to_10_eq: serial number characters 10-11 (index 9-10) as an integer,
+            e.g. a Flex Tail length category.
+        version_does_include_any: substrings of `version` (a list, or one string); any
+            one must occur, case-sensitive.
+        comment_does_include_any: substrings of the comment (a list, or one string that
+            is not split); any one must occur, case-insensitive.
+        name_label_does_include: substring of the name label, case-insensitive.
+        name_label_does_not_include: substring the name label must not contain.
+        check_valid_SN_latest_spec: keep only serial numbers valid by `check_SN_valid`.
+        check_invalid_SN_latest_spec: keep only `20W...` serial numbers that fail
+            `check_SN_valid`.
+        check_fake_SN: keep only serial numbers that do not start with `20W` (test and
+            placeholder serial numbers).
+        no_parents_ofKind: keep parts without a parent of this kind.
+        no_children_ofKind: keep parts without a child of this kind.
+        has_parents_ofKind: keep parts with a parent of this kind.
+        has_children_ofKind: keep parts with a child of this kind.
+        connection_predicate: callable taking a `part_id` and returning whether to keep
+            the part; applied last, in parallel like the relation criteria.
+
+    Returns:
+        The matching part records, in their original order.
+
+    Examples:
+        >>> hybrids, _ = get_relevant_parts("Hybrid")
+        >>> free = select_parts(hybrids, location_shortname="mainz",
+        ...                     check_valid_SN_latest_spec=True, no_parents_ofKind="Module")
+    """
     if location_name in (None, "", "All locations"):
         location_name = None
     if manu_name in (None, "", "All manufacturers"):
@@ -360,6 +473,26 @@ def select_parts(
 def get_relevant_parts(
     partKoP_shortname, onlyNonDeleted=True, getFullAttributes=False, useLocal=False
 ):
+    """All parts of one kind: `(parts, response_text)`.
+
+    Args:
+        partKoP_shortname: kind of part, e.g. `"Module"`, `"Flex Tail"`, `"Slot"`.
+        onlyNonDeleted: not used; deleted parts are always dropped from the plain list.
+        getFullAttributes: return the attribute table of the kind instead of the plain
+            part list (for Slots: geometry, PEB type, FT length category, ...).
+        useLocal: Slots only: read the slot table bundled with the package instead of
+            the ProdDB. It never changes during construction and is much faster.
+
+    Returns:
+        For Slots with `getFullAttributes`, one row per slot with its `part_id` added;
+        otherwise the part records.
+
+    Raises:
+        NotImplementedError: `useLocal` for any kind other than `"Slot"`.
+
+    Examples:
+        >>> slots, _ = get_relevant_parts("Slot", getFullAttributes=True, useLocal=True)
+    """
     KoP_ID = data.KoPID_from_partKoPName[partKoP_shortname]
     retrieve = "partattributelistbykop" if getFullAttributes else "partslistbykop"
     try:
@@ -425,6 +558,22 @@ def resolve_part_id_by_sn(serial_number, kind):
 
 
 def get_parents(chi_partID, onlyNonDeleted=True, ofKind="all"):
+    """Relations from a part to its parents: `(relations, response_text)`.
+
+    Args:
+        chi_partID: part_id of the child.
+        onlyNonDeleted: drop deleted relations.
+        ofKind: only parents of this kind of part, or `"all"`.
+
+    Returns:
+        Relation records; the parent is in `record["part_parent"]` and the child's
+        position in it in `record["position"]`.
+
+    Examples:
+        >>> rels, _ = get_parents(hybrid_id, ofKind="Module")
+        >>> [(r["part_parent"]["serial_number"], r["position"]) for r in rels]
+        [('20WMOMP1000001', 'HV')]
+    """
     try:
         partstree, responseText = api.fetch_information(f"/parentslist/{chi_partID}/")
         if onlyNonDeleted:
@@ -444,6 +593,17 @@ def get_parents(chi_partID, onlyNonDeleted=True, ofKind="all"):
 
 # this is quicker (a bit) because it only reads the children of the given parent
 def get_children(par_partID, onlyNonDeleted=True, ofKind="all"):
+    """Relations from a part to its children: `(relations, response_text)`.
+
+    Args:
+        par_partID: part_id of the parent.
+        onlyNonDeleted: drop deleted relations.
+        ofKind: only children of this kind of part, or `"all"`.
+
+    Returns:
+        Relation records; the child is in `record["part"]` and its position in the
+        parent in `record["position"]`.
+    """
     try:
         partstree, responseText = api.fetch_information(f"/childslist/{par_partID}/")
         if onlyNonDeleted:
@@ -796,12 +956,14 @@ def get_recursive_children(
         include_parent: also return the root itself (first element)
         with_edges: return (descendants, [(parent_part_id, child), ...])
         progress: callable(depth, n_collected)
-        print_tree / tree_txt_path: pretty tree to stdout / to a .txt file
+        print_tree: print a pretty tree to stdout
+        tree_txt_path: write the pretty tree to this .txt file
         tree_max_lines: truncates the printed AND written txt tree (None = all)
         position_key: field holding the child's position inside its parent
         tree_md_path: single page with the whole tree as nested admonitions
         md_max_depth: deepest admonition nesting (deeper nodes omitted from .md)
-        page_title / page_description: front matter + H1 of that page
+        page_title: title of that page
+        page_description: front matter description of that page (generated if None)
 
     Returns descendants in BFS order (deduplicated, parents before children),
     or (descendants, edges) if with_edges=True.
@@ -889,6 +1051,7 @@ def get_recursive_children(
 
 
 def get_locations(onlyNonDeleted=True):
+    """All locations: `(locations, response_text)`, without deleted ones by default."""
     try:
         locations, responseText = api.fetch_information("/locations")
         if onlyNonDeleted:
@@ -904,6 +1067,7 @@ def get_locations(onlyNonDeleted=True):
 
 
 def get_manufacturers(onlyNonDeleted=True):
+    """All manufacturers: `(manufacturers, response_text)`, without deleted ones by default."""
     try:
         manufacturers, responseText = api.fetch_information("/manufacturers")
         if onlyNonDeleted:
@@ -919,6 +1083,7 @@ def get_manufacturers(onlyNonDeleted=True):
 
 
 def get_shipment_companies(onlyNonDeleted=True):
+    """All shipment companies: `(companies, response_text)`, without deleted ones by default."""
     try:
         # NOTE: "shipmentcomany" (sic) is the real route on the ProdDB API,
         # confirmed against https://hgtddb-api.web.cern.ch/hgtddb/shipmentcomany.
@@ -933,6 +1098,12 @@ def get_shipment_companies(onlyNonDeleted=True):
 
 # this loads the full partstree, quite slow (and big!)
 def load_partstree(onlyNonDeleted=True):
+    """All active Module -> Detector Unit relations (modules loaded on DUs) of the whole
+    ProdDB: `(relations, response_text)`.
+
+    Reads the full parts tree in one request, so this is slow; prefer `get_children`
+    for single parts. `onlyNonDeleted` is not used: deleted relations are always dropped.
+    """
     try:
         partstree, responseText = api.fetch_information("/partstreelist")
         interesting_partstree = []
@@ -953,11 +1124,14 @@ def get_ASIC_SN_from_efuse(efuse):
     """
     Convert the 32-bit efuse of an ALTIROC-A into its ASIC SN (20WASVPEDDDCCC).
 
+    ```text
     efuse = [v3][v2][v1][v0]
       v3 = [error : bits 7-2][test site : bits 1-0]
       v2 = production type
       v1 = wafer ID bits 7-0
       v0 = [wafer ID bit 8 : bit 7][chip ID : bits 6-0]
+    ```
+
     Ref: electronics meeting 23 Sept 2026, CDS 2910370 sec. 2.3
 
     Returns (sn, "") if valid, (None, message) otherwise.
@@ -1007,6 +1181,25 @@ def get_ASIC_SN_from_efuse(efuse):
 
 # this checks if a SN is valid, i.e. fulfills the ATLAS convention
 def check_SN_valid(snIn, debug=False):
+    """Check a serial number against the latest HGTD serial number specification.
+
+    Decodes the kind of part from the serial number (`20W...`) and checks every field
+    of that kind's pattern; Slot serial numbers have the form `Vx:Lx:Qx:Rx:Mx`.
+
+    Args:
+        snIn: the serial number.
+        debug: print the decoded properties.
+
+    Returns:
+        `(valid, message)`: `(True, "")` for a valid serial number, otherwise `False`
+        and the reason.
+
+    Examples:
+        >>> check_SN_valid("20WHNNIP010001")
+        (True, '')
+        >>> check_SN_valid("99WMOMP1000001")
+        (False, 'This is a test SN only / dummy placeholder for DB development.')
+    """
     messageOut = "Invalid Serial Number"
     lengthMessageOut = ""
     propertiesOut = ""
@@ -1820,6 +2013,17 @@ def resolve_sensor_design(sensor_SN, wafer_SN=None):
 
 
 def get_vbd_for_sensor_via_wafer(sensor_SN, wafer_SN, metric="VBD_AVERAGE"):
+    """Breakdown voltage (VBD) of a sensor as stored in the ProdDB, looked up via its wafer.
+
+    Args:
+        sensor_SN: serial number of the sensor.
+        wafer_SN: serial number of its wafer.
+        metric: column of `/sensorvbdv2view` to use, e.g. `"VBD_AVERAGE"`.
+
+    Returns:
+        `(vbd_in_V, "")` from the latest measurement, or `(-999999, reason)` if none is
+        stored.
+    """
     vbd, _ = api.fetch_information(f"/sensorvbdv2view?serial_number={wafer_SN}")
     available_vbd_meas_per_sensor = []
     for s in vbd:
@@ -1895,6 +2099,12 @@ def get_vbd_from_iv(i, v, method="interpolate_linear", debug=False, threshold_in
 
 
 def get_i_v_from_iv_pad_str(iv_long_formatted_string):
+    """Currents and voltages of one stored IV curve: `([I in A, ...], [V in V, ...])`.
+
+    Args:
+        iv_long_formatted_string: JSON string `{"I": [...], "V": [...]}` as stored in
+            `/sensorivview`.
+    """
     string_as_json = json.loads(iv_long_formatted_string)
     i_strings = string_as_json["I"]
     v_strings = string_as_json["V"]
@@ -1904,6 +2114,15 @@ def get_i_v_from_iv_pad_str(iv_long_formatted_string):
 
 
 def get_ivs_for_all_pads_of_sensor(sensor_SN):
+    """The latest IV curve of every pad of a sensor, from `/sensorivview`.
+
+    Uses the first available run type out of 15x15, 15x1 and 1x1 (in this order), skips
+    guard-ring curves, and keeps the latest run per pad.
+
+    Returns:
+        `({pad_number: iv_string, ...}, "")`; `({}, reason)` if no IV is stored, and
+        `(-999999, reason)` if only unknown run types are stored.
+    """
     ivs, _ = api.fetch_information(f"/sensorivview?serial_number={sensor_SN}")
     types = []
     for iv in ivs:
@@ -1977,6 +2196,15 @@ def get_ivs_for_all_pads_of_sensor(sensor_SN):
 
 
 def get_sum_iv_for_sensor(sensor_SN, ivs_per_pad=None):
+    """IV curve of a whole sensor: the currents of all its pads summed per voltage step.
+
+    Args:
+        sensor_SN: serial number of the sensor.
+        ivs_per_pad: result of `get_ivs_for_all_pads_of_sensor`, to avoid fetching again.
+
+    Returns:
+        `([currents, voltages], "")`, or `([], reason)` if no IV is stored.
+    """
     if ivs_per_pad is None:
         ivs_per_pad, ivs_response = get_ivs_for_all_pads_of_sensor(sensor_SN)
         if ivs_per_pad == {}:
@@ -1993,6 +2221,14 @@ def get_sum_iv_for_sensor(sensor_SN, ivs_per_pad=None):
 
 
 def get_vbd_for_sensor_via_iv(sensor_SN, threshold_in_A=5e-7, ivs_per_pad=None):
+    """Breakdown voltage of a sensor computed from its IV curves, when none is stored.
+
+    The VBD of each pad is where its current first reaches `threshold_in_A`
+    (see `get_vbd_from_iv`); the result is the mean over the pads.
+
+    Returns:
+        `(vbd_in_V, "")`, or `([], reason)` if no IV is stored.
+    """
     if ivs_per_pad is None:
         ivs_per_pad, ivs_response = get_ivs_for_all_pads_of_sensor(sensor_SN)
         if ivs_per_pad == {}:
@@ -2006,11 +2242,13 @@ def get_vbd_for_sensor_via_iv(sensor_SN, threshold_in_A=5e-7, ivs_per_pad=None):
 
 
 def get_all_hybrid_ivs():
+    """All rows of `/hybridivview` (IV curves of all Hybrids)."""
     ivs, _ = api.fetch_information("/hybridivview")
     return ivs
 
 
 def get_all_module_ivs():
+    """All rows of `/moduleivview` (IV curves of all Modules)."""
     ivs, _ = api.fetch_information("/moduleivview")
     return ivs
 
@@ -2094,6 +2332,18 @@ def get_iv_for_hybrid_or_module(part_SN, all_ivs=None, KoP=None):
 
 
 def get_vbd_for_hybrid_or_module_via_iv(part_SN, all_ivs=None, KoP=None, threshold_in_A=None):
+    """Breakdown voltage of a Hybrid or Module computed from its stored IV curve.
+
+    Args:
+        part_SN: serial number of the Hybrid or Module.
+        all_ivs: rows of `get_all_hybrid_ivs` / `get_all_module_ivs`, to avoid fetching.
+        KoP: `"Hybrid"` (threshold 50 uA) or `"Module"` (threshold 100 uA).
+        threshold_in_A: threshold current, overriding the one from `KoP`.
+
+    Returns:
+        The VBD in V as a float on success. On failure, the tuple `(-999999, reason)`
+        (note the different shape).
+    """
     if threshold_in_A is None:
         if KoP == "Hybrid":
             threshold_in_A = 5e-5  # to check
@@ -2113,6 +2363,11 @@ def get_vbd_for_hybrid_or_module_via_iv(part_SN, all_ivs=None, KoP=None, thresho
 
 
 def module_voltage_correction(currents, voltages):
+    """Correct module IV voltages for the voltage drop over the Module Flex resistance.
+
+    Returns:
+        The corrected voltages, one per point of the curve.
+    """
     return [
         (voltages[i] / ((voltages[i] / currents[i]) - data.module_flex_ohm_res))
         for i in range(len(voltages))
@@ -2120,6 +2375,9 @@ def module_voltage_correction(currents, voltages):
 
 
 def sanitize(str_to_sanitize):
+    """Turn a string into a safe file name part: spaces and dashes to `_`, other special
+    characters removed, e.g. `"FT run 3 - final!"` -> `"FT_run_3_final"`.
+    """
     san = re.sub(r"[\s-]+", "_", str_to_sanitize)
     san = re.sub(r"[^\w\.]", "", san)
     san = re.sub(r"__+", "_", san)
@@ -2137,6 +2395,19 @@ SHIPMENT_ENDPOINT = "/shipment/{shipment_id}/"
 def create_shipment_company(
     company_name, company_address, company_website, username, dryrun=False, access_token=None
 ):
+    """Register a new shipment company (POST to `/shipmentcomany`).
+
+    Args:
+        company_name: name shown in shipments.
+        company_address: postal address.
+        company_website: web address.
+        username: recorded as `record_insertion_user`.
+        dryrun: only print the payload.
+        access_token: reuse this token.
+
+    Returns:
+        The response text, e.g. `"201, Created"`.
+    """
     payload = {
         "is_record_deleted": "F",  # we want to record this as something that is not "deleted", so we put "F"
         "name": company_name,
@@ -2218,6 +2489,12 @@ def backfill_part_comments(parts, max_workers=4):
 
 
 def get_shipments(include_children=True, onlyNonDeleted=True):
+    """All shipments: `(shipments, response_text)`, without deleted ones by default.
+
+    Args:
+        include_children: include the shipment items of every shipment (slower).
+        onlyNonDeleted: drop deleted shipments.
+    """
     try:
         path = SHIPMENTS_ENDPOINT
         if not include_children:
@@ -2231,6 +2508,7 @@ def get_shipments(include_children=True, onlyNonDeleted=True):
 
 
 def get_shipment(shipment_id):
+    """One shipment with its items: `(shipment, response_text)`."""
     try:
         shipment, responseText = api.fetch_information(
             SHIPMENT_ENDPOINT.format(shipment_id=shipment_id)
@@ -2483,8 +2761,11 @@ def read_parts_csv(path):
     """Read a parts CSV.
 
     Accepted headers:
-        module_sn,name_label[,version][,comment]   -> KoP is Module, no prompt
-        sn,name_label[,version][,comment]          -> KoP unknown, ask the user
+
+    ```text
+    module_sn,name_label[,version][,comment]   -> KoP is Module, no prompt
+    sn,name_label[,version][,comment]          -> KoP unknown, ask the user
+    ```
 
     Returns a list of dicts with keys sn, kind_of_part, name_label, version,
     comment, batch_number, line. `kind_of_part` is "Module" for a module_sn header and None

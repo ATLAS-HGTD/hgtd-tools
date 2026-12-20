@@ -21,7 +21,31 @@
 
 ---
 
-Please consult the documentation on [https://hgtd-tools.docs.cern.ch/](https://hgtd-tools.docs.cern.ch/) to learn more about hgtd-tools.
+HGTD Tools helps the ATLAS High-Granularity Timing Detector (HGTD) collaboration build its
+detector: from the command line or a GUI, the production sites and the assembly team at CERN
+register parts and their connections in the HGTD Production Database (ProdDB), match hybrids
+for module assembly, ship parts between sites, plot test results such as IV curves, and check
+that every recorded connection follows the assembly rules. Doing this part by part in the
+ProdDB web interface does not scale to the thousands of parts of the detector; HGTD Tools
+automates it through the ProdDB REST API and keeps the numbers reported to the
+collaboration consistent.
+
+## Installation
+
+```bash
+pip install hgtd-tools           # scripts and library (Python >= 3.12)
+pip install "hgtd-tools[gui]"    # also the graphical interface
+```
+
+No ProdDB account? Every script and the GUI also run on a fake database that comes with the
+package:
+
+```bash
+hgtd-tools --offline             # the GUI on the fake database
+hgtd-tools offline status        # what the fake database holds
+```
+
+Please consult the documentation on [https://hgtd-tools.docs.cern.ch/](https://hgtd-tools.docs.cern.ch/) to learn more about hgtd-tools, including the [API reference](https://hgtd-tools.docs.cern.ch/reference/).
 
 ---
 

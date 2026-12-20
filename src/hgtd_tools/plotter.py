@@ -1,3 +1,9 @@
+"""Plots made by the hgtd-tools scripts (matplotlib with the ATLAS style of mplhep).
+
+All functions write their plots as PDF and PNG files to the working directory, or to `outdir`
+where they take one, and close the figure.
+"""
+
 import textwrap
 from collections import Counter
 from datetime import datetime
@@ -200,6 +206,12 @@ def plot_categorical_bar_stack(
     scale,
     postfix,
 ):
+    """Stacked bars of counts per category (e.g. parts per kind and location).
+
+    `input_array` holds one row of counts per legend entry, one column per category.
+    Writes `<filename_prefix>_<feature_legend_title>_<postfix>_<scale>.{pdf,png}`;
+    does nothing if there are no legend entries. `scale` is `"linear"` or `"log"`.
+    """
     if not legend_entries:
         return
     plt.rcParams["axes.prop_cycle"] = cycler("color", colors_tab20c + combination_color_sequence)
@@ -285,6 +297,10 @@ def plot_multi_categorical_time_trend(
     scale,
     postfix,
 ):
+    """Counts over time, one line per category (e.g. parts per kind per month).
+
+    Writes `<filename_prefix>_time_trend_by_KoP_<postfix>_<scale>.{pdf,png}`.
+    """
     plt.rcParams["axes.prop_cycle"] = cycler("color", combination_color_sequence)
     n_all_months_for_x_axis = len(all_months_for_x_axis)
     fig, ax = plt.subplots(figsize=(12, 8))
@@ -356,6 +372,23 @@ def iv_curves_for_sns(
     apply_voltage_correction,
     legend_title,
 ):
+    """Overlay of IV curves (current against bias voltage), as made by `ivcurve-overlay`.
+
+    Args:
+        voltages: one list of voltages per curve.
+        currents: one list of currents per curve.
+        labels: one legend label per curve (usually the serial number).
+        KoPs: kinds of part, for the legend title.
+        lineThreshold: draw a horizontal line at 50 µA.
+        spanLabelBackground: draw a background behind the labels.
+        plot_diff_sumHybridIV_moduleIV: plot the difference of the module IV and
+            the sum of its hybrids' IVs instead of the curves.
+        apply_voltage_correction: the curves are voltage-corrected; only changes the
+            layout (no legend, tighter y range). The correction itself is applied
+            by the caller.
+
+    Writes `ivs_<serial numbers><postfix>.{pdf,png}`.
+    """
     plt.rcParams["axes.prop_cycle"] = cycler("color", combination_color_sequence)
     if legend_title == "default":
         if len(list(set(KoPs))) > 1:
@@ -561,6 +594,10 @@ def pie_chart(
     subtitle,
     extra_text,
 ):
+    """Pie chart of `data` with `text_labels`; an empty chart says "No entries".
+
+    Writes `pie_chart_<filename_postfix>.{pdf,png}`.
+    """
     plt.rcParams["axes.prop_cycle"] = cycler("color", combination_color_sequence)
     fig, ax = plt.subplots(figsize=(12, 8))
     if sum(data) == 0:
@@ -866,15 +903,16 @@ def plot_stacked_bars_from_counts(
     Parameters:
         counts_by_category: {category: {segment: count}}. Missing segments are
             zero; missing categories are skipped.
-        segment_order / category_order: explicit orders. None sorts by total,
+        segment_order: explicit order of the segments. None sorts by total,
             descending, ties alphabetically.
+        category_order: explicit order of the categories, sorted like segments if None.
         segment_totals: optional {segment: total} used only for ordering, e.g.
             segments known from another figure.
         normalize: variants to write; "none" (counts) and "row" (fractions
             within each bar). Each variant gets its own file name.
-        labels_outside / exp_text_loc / figsize: forwarded to
-            plot_stacked_bar_by_category.
-        All other parameters are forwarded to plot_stacked_bar_by_category.
+
+    All other parameters (e.g. `labels_outside`, `exp_text_loc`, `figsize`) are forwarded
+    to `plot_stacked_bar_by_category`.
 
     Returns the list of file stems written (empty when there is nothing to draw).
     """
@@ -988,8 +1026,9 @@ def plot_grouped_stacked_bars(
         shaded: {segment: {"alpha": float, "hatch": str, "color": str}} for
             de-emphasised segments (grey, increasing alpha, distinct hatches).
         annotations: per-bar text, shape (len(categories), len(group_labels)).
-        bar_height / group_gap: thickness of one bar and the gap between the
-            bars of one group; a small `group_gap` keeps the pair together.
+        bar_height: thickness of one bar.
+        group_gap: gap between the bars of one group; a small `group_gap` keeps
+            the pair together.
         site_spacing: distance between categories. Raising it (or lowering
             `bar_height`) widens the gap between sites relative to the gap
             inside a pair.

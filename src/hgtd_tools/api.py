@@ -1,3 +1,15 @@
+"""Client for the REST API of the HGTD Production Database (ProdDB).
+
+Every request of hgtd-tools goes through the four request functions of this module,
+`fetch_information`, `post_information`, `put_information` and `delete_information`,
+which add the access token and turn HTTP problems into `requests` exceptions. Login
+(`get_user`, `user_auth_cli`) and the access token (`get_access_token`) also live here.
+
+In [offline mode](../getting_started/offline_mode.md) (`HGTD_TOOLS_OFFLINE=1`), all of
+these are answered by the local fake ProdDB in `hgtd_tools.offline` instead, and nothing
+reaches the network.
+"""
+
 import datetime
 import getpass
 import json
@@ -324,6 +336,18 @@ def resolve_local_folder(create=True):
 
 
 def get_version(debug=False):
+    """Latest hgtd-tools version published by the project, to compare with the installed one.
+
+    Args:
+        debug: print the HTTP status of the request.
+
+    Returns:
+        `(version, response_text)`, e.g. `("3.5.0", "200, OK")`. Offline, the installed
+        version and `"200, OK (offline)"`.
+
+    Raises:
+        requests.exceptions.RequestException: if the version endpoint cannot be read.
+    """
     if offline.is_enabled():
         from importlib import metadata
 
@@ -353,6 +377,23 @@ def get_version(debug=False):
 
 
 def get_access_token(grant_type="client_credentials", debug=False):
+    """Request a fresh access token for the ProdDB API (client-credentials flow).
+
+    A new token is issued on every call; the client secret is read from the
+    `config_api` file (see `find_client_secret_file`).
+
+    Args:
+        grant_type: only `"client_credentials"` is supported.
+        debug: print the raw response.
+
+    Returns:
+        The access token as a string (`"offline-token"` in offline mode).
+
+    Raises:
+        NotImplementedError: for any other `grant_type`.
+        requests.exceptions.HTTPError: with an explanation when the token is refused,
+            e.g. because of a wrong client secret.
+    """
     if offline.is_enabled():
         return offline.TOKEN
     applicationDetails = {}
@@ -398,6 +439,21 @@ def get_access_token(grant_type="client_credentials", debug=False):
 
 
 def get_user(us, pw, to, debug=False):
+    """Log in a user with CERN SSO and return the user name the ProdDB records writes under.
+
+    Args:
+        us: CERN user name.
+        pw: password.
+        to: 6-digit two-factor code, or `""` without 2FA.
+        debug: print the user info response.
+
+    Returns:
+        `(user_name, response_text)`, e.g. `("jdoe", "200, OK")`. Offline, any password
+        is accepted and the given user name is returned.
+
+    Raises:
+        requests.exceptions.HTTPError: for wrong credentials.
+    """
     if offline.is_enabled():
         # any password is accepted; the user name is only recorded on writes
         return (str(us).strip() or offline.OFFLINE_USER), "200, OK (offline)"
@@ -442,6 +498,20 @@ def get_user(us, pw, to, debug=False):
 
 
 def authenticate(u_name, pw, totp, local_folder):
+    """Log in a user and store a fresh access token in the local folder.
+
+    The token is written to a file named after the user in `local_folder`, replacing an
+    earlier one, so that later runs can find it with `test_for_existing_token_file`.
+
+    Args:
+        u_name: CERN user name.
+        pw: password.
+        totp: 6-digit two-factor code, or `""`.
+        local_folder: folder for the token file (a `pathlib.Path`).
+
+    Raises:
+        RuntimeError: if the login failed.
+    """
     try:
         auth_user, last_responseText = get_user(u_name, pw, totp)
     except (
@@ -486,6 +556,18 @@ def test_for_existing_token_file(username, local_folder):
 
 
 def user_auth_cli(username, local_folder):
+    """Make sure a command-line user is logged in, asking for password and 2FA code if needed.
+
+    If a token file for `username` exists in `local_folder`, nothing is asked. Offline,
+    no login is needed and a short note is printed.
+
+    Args:
+        username: CERN user name; also recorded as `record_insertion_user` on writes.
+        local_folder: folder holding the token files, see `resolve_local_folder`.
+
+    Raises:
+        RuntimeError: if the login failed.
+    """
     if offline.is_enabled():
         print(f"[OFFLINE] no login needed, writes are recorded as user {username!r}")
         return
@@ -502,6 +584,25 @@ def user_auth_cli(username, local_folder):
 
 
 def fetch_information(endpoint, authorized=True, debug=False, existing_token=None):
+    """GET an endpoint of the ProdDB API and return the decoded JSON.
+
+    Args:
+        endpoint: path below the API prefix, e.g. `"/part/28833/"` or
+            `"/childslist/28833/"`.
+        authorized: send an access token (needed for all ProdDB data).
+        debug: print the HTTP status.
+        existing_token: reuse this token instead of requesting a new one.
+
+    Returns:
+        `(data, response_text)`, e.g. `({"part_id": 28833, ...}, "200, OK")`.
+
+    Raises:
+        requests.exceptions.RequestException: HTTP, connection or timeout errors.
+
+    Examples:
+        >>> part, status = fetch_information("/part/28833/")
+        >>> part["serial_number"]
+    """
     if offline.is_enabled():
         return offline.backend().get(endpoint)
     # https://stackoverflow.com/a/47007419
@@ -547,6 +648,27 @@ def post_information(
     files_payload=None,
     existing_token=None,
 ):
+    """POST a payload to an endpoint of the ProdDB API, e.g. a new relation or part.
+
+    Args:
+        endpoint: path below the API prefix, e.g. `"/partstreelist"` for a relation.
+        payload: the record to create, e.g. `{"part": 123, "part_parent": 456,
+            "position": "HV", "is_record_deleted": "F",
+            "record_insertion_user": "jdoe"}`.
+        authorized: send an access token.
+        debug: print the payload and the HTTP status.
+        dryrun: only print endpoint and payload; nothing is sent and `None` is returned.
+        content_type: `"application/json"` or `"multipart/form-data"` (file uploads).
+        files_payload: files for `multipart/form-data` requests.
+        existing_token: reuse this token instead of requesting a new one.
+
+    Returns:
+        The response text, e.g. `"201, Created"`, or `None` in a dry run.
+
+    Raises:
+        requests.exceptions.RequestException: HTTP, connection or timeout errors.
+        NotImplementedError: for other content types.
+    """
     if debug:
         pprint(payload)
     if not dryrun:
@@ -615,6 +737,11 @@ def put_information(
     files_payload=None,
     existing_token=None,
 ):
+    """PUT (update) a record of the ProdDB API, e.g. a part or a shipment.
+
+    Same arguments and return value as `post_information`; `endpoint` names the record,
+    e.g. `"/part/123/"` or `"/shipment/45/"`.
+    """
     if debug:
         pprint(payload)
     if not dryrun:
@@ -673,6 +800,21 @@ def put_information(
 
 
 def delete_information(endpoint, authorized=True, debug=False, dryrun=False, existing_token=None):
+    """DELETE a record of the ProdDB API, e.g. a relation with `"/partstreedelete/<id>/"`.
+
+    Args:
+        endpoint: path of the record to delete.
+        authorized: send an access token.
+        debug: print the HTTP status.
+        dryrun: only print the endpoint; nothing is deleted and `None` is returned.
+        existing_token: reuse this token instead of requesting a new one.
+
+    Returns:
+        The response text, e.g. `"200, OK"`, or `None` in a dry run.
+
+    Raises:
+        requests.exceptions.RequestException: HTTP, connection or timeout errors.
+    """
     if not dryrun:
         if offline.is_enabled():
             return offline.backend().delete(endpoint)
