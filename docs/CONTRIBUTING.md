@@ -154,7 +154,10 @@ is archived on Zenodo automatically
 
 ## Code of conduct
 
-Please be respectful and constructive in all interactions around this project.
+Please be respectful and constructive in all interactions around this project. Everyone
+taking part is expected to follow the
+[Code of Conduct](https://gitlab.cern.ch/anstein/hgtd-tools/-/blob/master/CODE_OF_CONDUCT.md),
+which also says how to report a problem.
 
 ## License
 

@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use hgtd-tools in your work, please cite it as below."
+type: software
+title: "HGTD Tools"
+abstract: >-
+  Python package with a graphical interface, command-line scripts and an API client
+  for the Production Database of the ATLAS High-Granularity Timing Detector (HGTD):
+  guided assembly workflows, algorithms that suggest matching parts (hybrid matching,
+  Flex Tail selection by slot), shipments, automated production reporting, and an
+  offline mode with demo data.
+authors:
+  - family-names: Stein
+    given-names: Annika
+    orcid: "https://orcid.org/0000-0003-0713-811X"
+    affiliation: "Johannes Gutenberg University Mainz"
+    email: annika.stein@cern.ch
+version: 3.5.0
+date-released: "2026-12-18"
+doi: 10.5281/zenodo.20774012
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.20774012
+    description: "Concept DOI on Zenodo, always resolves to the latest version"
+license: Apache-2.0
+repository-code: "https://gitlab.cern.ch/anstein/hgtd-tools"
+repository: "https://github.com/ATLAS-HGTD/hgtd-tools"
+url: "https://hgtd-tools.docs.cern.ch/"
+keywords:
+  - ATLAS
+  - HGTD
+  - high energy physics
+  - detector construction
+  - production database
+  - quality control

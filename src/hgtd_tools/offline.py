@@ -657,7 +657,7 @@ class _Builder:
             )
         if iv_vbd is not None:
             # 5 V steps; reaches the 500 nA threshold exactly at iv_vbd (a multiple of 5)
-            iv = _iv_curve(iv_vbd, threshold=5e-7, floor=1e-10)
+            iv = _iv_curve(iv_vbd, threshold=5e-7, floor=1e-10, compliance=1e-5, key=sensor_sn)
             for pad in (1, 2, 3):
                 self.state["sensor_iv"].append(
                     {
@@ -702,13 +702,21 @@ class _Builder:
         self.relate(mf, mo)
         if complete:
             rng = random.Random(f"{site}-{n}")
-            for side in ("HV", "LV"):
-                hy = self.hybrid(site, self._next_hybrid(), vbd=round(rng.uniform(155, 195), 1))
+            vbds = [round(rng.uniform(155, 195), 1) for _ in ("HV", "LV")]
+            for side, vbd in zip(("HV", "LV"), vbds):
+                hy = self.hybrid(site, self._next_hybrid(), vbd=vbd)
                 self.state["parts"][str(hy)]["comment_description"] = f"{side} side of module {n}"
                 self.relate(hy, mo, side)
                 self.asics(hy, site)
+            # a module breaks down with its weaker hybrid, and leaks about twice as much
             self.state["module_iv"].append(
-                _view_row(f"{prefix}{n:06d}", len(self.state["module_iv"]) + 1, 180)
+                _view_row(
+                    f"{prefix}{n:06d}",
+                    len(self.state["module_iv"]) + 1,
+                    min(vbds),
+                    leakage=2e-8,
+                    compliance=2e-4,
+                )
             )
             self.state["module_run_types"].append(
                 {"serial_number": f"{prefix}{n:06d}", "run_type": "threshold_scan"}
@@ -719,19 +727,34 @@ class _Builder:
         return len(self.serials.get("Hybrid", ())) + 1
 
 
-def _iv_curve(vbd, threshold, floor):
-    voltages = list(range(0, 251, 5))
-    currents = [floor if v < vbd else threshold * 10 ** ((v - vbd) / 5) for v in voltages]
+def _iv_curve(vbd, threshold, floor, compliance, key="", step=5):
+    """A plausible IV curve, as strings like the ProdDB views store them.
+
+    Below the breakdown, a leakage current of about `floor` that grows slowly with the
+    voltage and differs a little from part to part (seeded by `key`). From the breakdown
+    voltage `vbd` on, the current rises tenfold every 5 V, until the power supply's
+    `compliance` limit. The curve reaches `threshold` at `vbd`: on the voltage grid
+    exactly when `vbd` is a multiple of `step`, otherwise between two grid points.
+    """
+    spread = random.Random(f"iv-{key}").uniform(0.7, 1.4)
+    voltages = list(range(0, 251, step))
+    currents = []
+    for v in voltages:
+        leakage = floor * spread * (1 + v / 250)
+        current = leakage if v < vbd else max(leakage, threshold * 10 ** ((v - vbd) / 5))
+        currents.append(min(current, compliance))
     return {"I": [repr(i) for i in currents], "V": [str(v) for v in voltages]}
 
 
-def _view_row(sn, sr_no, vbd):
-    """A /hybridivview or /moduleivview row (100x the sensor threshold, as for hybrids)."""
+def _view_row(sn, sr_no, vbd, leakage=1e-8, compliance=1e-4):
+    """A /hybridivview or /moduleivview row; 100x the sensor threshold, as for hybrids."""
     return {
         "SERIAL_NUMBER": sn,
         "SR_NO": sr_no,
         "RUN_END_TIMESTAMP": "2026-09-20T15:00:00",
-        "IV": json.dumps(_iv_curve(vbd - vbd % 5, threshold=5e-5, floor=1e-8)),
+        "IV": json.dumps(
+            _iv_curve(vbd, threshold=5e-5, floor=leakage, compliance=compliance, key=sn, step=2)
+        ),
     }
 
 

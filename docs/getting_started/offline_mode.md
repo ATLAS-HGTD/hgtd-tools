@@ -90,6 +90,15 @@ specification, and the slots are the real ones from the bundled slot table.
   `receive-shipment --tracking-number DEMO-DHL-0001`), one created from Mainz
   to CERN, one already received
 
+## Tutorial notebook
+
+The notebook [`notebooks/02_offline_tutorial.ipynb`](https://gitlab.cern.ch/anstein/hgtd-tools/-/blob/master/notebooks/02_offline_tutorial.ipynb){target="_blank"}
+walks through the main tools on the demo data, step by step: exploring the parts,
+the parts tree of a Detector Unit, counting and relation checks, pairing Hybrids with
+`hybridmatch`, IV curves, assembling a Module, shipping and receiving it, and
+connecting a Flex Tail to its slot. It uses its own fake ProdDB file, so it does not
+touch the one you use otherwise.
+
 ## Good to know
 
 !!! note "Dry runs stay dry"
