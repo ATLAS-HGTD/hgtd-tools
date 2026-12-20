@@ -97,6 +97,19 @@ def test_sensor_vbd_stored_and_from_iv_curves(db_file):
     assert reason == "" and vbd in (165, 175, 185)
 
 
+def test_sensor_iv_is_the_sum_of_its_pads(db_file):
+    """Regression: the pad currents were added to the voltages instead of to each other."""
+    hybrid = part_by_sn("Hybrid", "20WHNNIP010010")  # IV only, 3 pads with the same curve
+    (sensor_rel,) = util.get_children(hybrid["part_id"], ofKind="Sensor")[0]
+    sensor_sn = sensor_rel["part"]["serial_number"]
+    pads, _ = util.get_ivs_for_all_pads_of_sensor(sensor_sn)
+    (currents, voltages), reason = util.get_sum_iv_for_sensor(sensor_sn)
+    assert reason == "" and len(pads) == 3
+    pad_currents, pad_voltages = util.get_i_v_from_iv_pad_str(pads[1])
+    assert voltages == pad_voltages
+    assert currents == pytest.approx([3 * i for i in pad_currents])
+
+
 def test_unknown_endpoint_is_a_404(db_file):
     with pytest.raises(util.requests.exceptions.HTTPError, match="404"):
         api.fetch_information("/nonexistent")

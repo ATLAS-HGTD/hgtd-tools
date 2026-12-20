@@ -1988,7 +1988,7 @@ def get_sum_iv_for_sensor(sensor_SN, ivs_per_pad=None):
         if sum_I == []:
             sum_I = list_of_currents
         else:
-            sum_I = [a + b for a, b in zip(sum_I, list_of_voltages)]
+            sum_I = [a + b for a, b in zip(sum_I, list_of_currents)]
     return [sum_I, list_of_voltages], ""
 
 
